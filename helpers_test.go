@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +30,15 @@ func resetSettings() {
 	PingURL = DefaultPingURL
 	MonitorAPIURL = DefaultMonitorAPIURL
 	Logger = log.New(io.Discard, "", 0)
+	resetIngest()
+}
+
+// resetIngest waits for queued events and replaces the package transport, so
+// no event, log flag or rate limit carries over to the next test.
+func resetIngest() *ingestTransport {
+	ingest.flush(5 * time.Second)
+	ingest = newIngestTransport(maxQueueSize)
+	return ingest
 }
 
 // recordedRequest is a snapshot of a request received by the test server.
@@ -69,6 +79,7 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) *testServer {
 	}))
 	resetSettings()
 	PingURL = ts.URL + "/p"
+	IngestURL = ts.URL
 	MonitorAPIURL = ts.URL + "/api/monitors"
 	retryBackoff = time.Millisecond
 	t.Cleanup(func() {
@@ -77,6 +88,22 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) *testServer {
 		retryBackoff = defaultRetryBackoff
 	})
 	return ts
+}
+
+// Envelopes returns the decoded envelopes posted to /e, after waiting for the
+// transport to send what is queued.
+func (ts *testServer) Envelopes(t *testing.T) []parsedEnvelope {
+	t.Helper()
+	if !Flush(5 * time.Second) {
+		t.Fatal("queued events were not sent within 5 seconds")
+	}
+	var out []parsedEnvelope
+	for _, r := range ts.Requests() {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, "/e") {
+			out = append(out, parseEnvelope(t, []byte(r.Body), true))
+		}
+	}
+	return out
 }
 
 func (ts *testServer) Requests() []recordedRequest {

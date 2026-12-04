@@ -2,15 +2,29 @@ package cronitor
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log"
+	"math"
+	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	sdkName = "cronitor-go"
+
+	maxQueueSize    = 1000
+	envelopeRetries = 1
+	maxRetryAfter   = 60 * time.Second
 
 	// The server drops event items over 1 MB; larger events are trimmed to
 	// maxEventBytes.
@@ -264,4 +278,313 @@ func keepLastFrames(ev *event) bool {
 		}
 	}
 	return cut
+}
+
+// newEventID returns a random UUID (version 4) as 32 hex characters.
+func newEventID() string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return ""
+	}
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return hex.EncodeToString(id[:])
+}
+
+// queuedEvent is one encoded event with everything the worker needs to send
+// it. The settings are read when the event is queued, so the worker never
+// reads a package setting.
+type queuedEvent struct {
+	creds   ingestCredentials
+	eventID string
+	payload []byte
+	timeout time.Duration
+	logger  *log.Logger
+}
+
+// ingestTransport sends events from one background goroutine, which runs only
+// while events are queued. The queue is bounded: when it is full, new events
+// are dropped and counted.
+type ingestTransport struct {
+	queue chan queuedEvent
+	now   func() time.Time
+
+	mu      sync.Mutex
+	running bool
+	pending int
+	idle    []chan struct{}
+	dropped int
+
+	rateLimitedUntil    time.Time
+	reportedRateLimit   bool
+	reportedMissingKey  bool
+	reportedInvalidKey  bool
+	reportedRejectedKey bool
+	reportedSendFailure bool
+}
+
+func newIngestTransport(size int) *ingestTransport {
+	return &ingestTransport{queue: make(chan queuedEvent, size), now: time.Now}
+}
+
+// ingest is the transport used by the capture functions.
+var ingest = newIngestTransport(maxQueueSize)
+
+// ingestConfigured reports whether an ingest key is set, valid or not.
+func ingestConfigured() bool { return IngestKey != "" }
+
+// Flush waits up to timeout for the queued error events to be sent. It
+// reports whether the queue was emptied in time. Call it before the process
+// exits, or at the end of a serverless handler, when events may still be
+// queued.
+func Flush(timeout time.Duration) bool {
+	return ingest.flush(timeout)
+}
+
+// once reports whether flag was unset, and sets it.
+func (t *ingestTransport) once(flag *bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if *flag {
+		return false
+	}
+	*flag = true
+	return true
+}
+
+// submit encodes ev and queues it. It reports whether the event was queued.
+func (t *ingestTransport) submit(ev *event) bool {
+	logger := Logger
+	if !ingestConfigured() {
+		if t.once(&t.reportedMissingKey) {
+			logger.Print("No ingest key detected. Set cronitor.IngestKey to capture exceptions and messages.")
+		}
+		return false
+	}
+	creds, ok := ingestCredentialsFor(IngestKey, IngestURL)
+	if !ok {
+		if t.once(&t.reportedInvalidKey) {
+			logger.Print("Invalid cronitor.IngestKey or cronitor.IngestURL.")
+		}
+		return false
+	}
+	payload, err := eventBytes(ev)
+	if err != nil {
+		logger.Printf("could not encode an error event: %v", err)
+		return false
+	}
+	item := queuedEvent{creds: creds, eventID: ev.EventID, payload: payload, timeout: ingestTimeout(), logger: logger}
+
+	t.mu.Lock()
+	select {
+	case t.queue <- item:
+		t.pending++
+		if !t.running {
+			t.running = true
+			go t.run()
+		}
+		t.mu.Unlock()
+		return true
+	default:
+		t.dropped++
+		dropped := t.dropped
+		t.mu.Unlock()
+		if dropped == 1 || dropped%1000 == 0 {
+			logger.Printf("error event queue is full, %d event(s) dropped so far.", dropped)
+		}
+		return false
+	}
+}
+
+// flush waits up to timeout for every queued event to be sent or dropped.
+func (t *ingestTransport) flush(timeout time.Duration) bool {
+	t.mu.Lock()
+	if t.pending == 0 {
+		t.mu.Unlock()
+		return true
+	}
+	done := make(chan struct{})
+	t.idle = append(t.idle, done)
+	t.mu.Unlock()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (t *ingestTransport) droppedCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.dropped
+}
+
+// run sends queued events and returns when the queue is empty.
+func (t *ingestTransport) run() {
+	for {
+		select {
+		case item := <-t.queue:
+			t.deliver(item)
+			t.mu.Lock()
+			t.pending--
+			if t.pending == 0 {
+				for _, done := range t.idle {
+					close(done)
+				}
+				t.idle = nil
+			}
+			t.mu.Unlock()
+		default:
+			t.mu.Lock()
+			if len(t.queue) == 0 {
+				t.running = false
+				t.mu.Unlock()
+				return
+			}
+			t.mu.Unlock()
+		}
+	}
+}
+
+// deliver sends one event, or drops it while a rate limit is in force. A
+// dropped event is not waited out, so the events queued behind it are not
+// delayed.
+func (t *ingestTransport) deliver(item queuedEvent) {
+	defer func() {
+		if r := recover(); r != nil {
+			item.logger.Print("could not send an error event: the transport panicked.")
+		}
+	}()
+
+	now := t.now()
+	t.mu.Lock()
+	left := t.rateLimitedUntil.Sub(now)
+	report := false
+	if left > 0 {
+		t.dropped++
+		report = !t.reportedRateLimit
+		t.reportedRateLimit = true
+	}
+	t.mu.Unlock()
+	if left > 0 {
+		if report {
+			item.logger.Printf("rate limited for %.0f more seconds; dropping error events until then.", left.Seconds())
+		}
+		return
+	}
+
+	status, header, err := postEnvelope(item, now)
+	switch {
+	case err != nil:
+		t.reportSendFailure(item, fmt.Sprintf("could not send an error event to %s: %s.", hostOf(item.creds.url), describeSendError(err)))
+	case status == http.StatusTooManyRequests:
+		delay := retryAfter(header)
+		t.mu.Lock()
+		t.rateLimitedUntil = now.Add(delay)
+		t.reportedRateLimit = false
+		t.mu.Unlock()
+		item.logger.Printf("rate limited (HTTP 429); not sending error events for %.0f seconds.", delay.Seconds())
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		if t.once(&t.reportedRejectedKey) {
+			item.logger.Printf("Cronitor rejected the ingest key (HTTP %d). Check cronitor.IngestKey.", status)
+		}
+	case status < 200 || status >= 300:
+		t.reportSendFailure(item, fmt.Sprintf("Cronitor rejected an error event with HTTP %d.", status))
+	default:
+		t.mu.Lock()
+		t.reportedSendFailure = false
+		t.mu.Unlock()
+	}
+}
+
+// reportSendFailure logs a failed send, unless one was logged since the last
+// send that succeeded.
+func (t *ingestTransport) reportSendFailure(item queuedEvent, message string) {
+	if t.once(&t.reportedSendFailure) {
+		message = strings.ReplaceAll(message, item.creds.key, "<ingest_key>")
+		item.logger.Print(message + " Further failures are not logged until a send succeeds.")
+	}
+}
+
+// postEnvelope posts one gzip-compressed envelope and returns the response
+// status and headers. Redirects are not followed.
+func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) {
+	var body bytes.Buffer
+	zw := gzip.NewWriter(&body)
+	zw.Write(eventEnvelope(item.payload, item.eventID, sentAt, item.creds.dsn)) //nolint:errcheck
+	if err := zw.Close(); err != nil {
+		return 0, nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, item.creds.url, bytes.NewReader(body.Bytes()))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-sentry-envelope")
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("User-Agent", sdkName)
+	req.Header.Set("X-Sentry-Auth", fmt.Sprintf("Sentry sentry_key=%s, sentry_version=7, sentry_client=%s/%s", item.creds.key, sdkName, Version))
+
+	client := newClient(item.timeout, envelopeRetries, retryBackoff)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024)) //nolint:errcheck
+	return resp.StatusCode, resp.Header, nil
+}
+
+// describeSendError is the cause of a failed request without the request URL.
+func describeSendError(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return "the request timed out"
+		}
+		return urlErr.Err.Error()
+	}
+	return err.Error()
+}
+
+func hostOf(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil {
+		return parsed.Host
+	}
+	return "the ingest host"
+}
+
+// retryAfter is how long to stop sending after a 429, at most maxRetryAfter.
+// X-Sentry-Rate-Limits wins over Retry-After: the first field of its first
+// entry is the delay in seconds. With neither header it is maxRetryAfter.
+func retryAfter(header http.Header) time.Duration {
+	delay, ok := 0.0, false
+	if limits := header.Get("X-Sentry-Rate-Limits"); limits != "" {
+		first, _, _ := strings.Cut(limits, ",")
+		first, _, _ = strings.Cut(first, ":")
+		delay, ok = parseSeconds(first)
+	}
+	if !ok {
+		delay, ok = parseSeconds(header.Get("Retry-After"))
+	}
+	if !ok || delay > maxRetryAfter.Seconds() {
+		return maxRetryAfter
+	}
+	if delay < 0 {
+		return 0
+	}
+	return time.Duration(delay * float64(time.Second))
+}
+
+func parseSeconds(raw string) (float64, bool) {
+	secs, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(secs) || math.IsInf(secs, 0) {
+		return 0, false
+	}
+	return secs, true
 }

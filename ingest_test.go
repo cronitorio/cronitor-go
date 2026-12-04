@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -172,5 +175,320 @@ func TestOversizedEventIsTrimmedInSteps(t *testing.T) {
 	}
 	if len(original.Extra) != 1 || len(original.Exception.Values[0].Stacktrace.Frames) != 100 || original.Exception.Values[0].Stacktrace.Frames[0].PreContext == nil {
 		t.Error("trimming must not change the caller's event")
+	}
+}
+
+func testEvent() *event {
+	return &event{EventID: newEventID(), Level: "error", Platform: "go", Tags: map[string]string{}, Extra: map[string]any{},
+		Message: &eventMessage{Formatted: "hi"}}
+}
+
+// statusServer answers every request with the status returned by status().
+func statusServer(t *testing.T, status func() int) *testServer {
+	return newTestServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status()) })
+}
+
+func TestEventIsPostedGzippedWithSentryAuth(t *testing.T) {
+	srv := newTestServer(t, nil)
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+	IngestURL = srv.URL + "/relay"
+	APIKey = fakeAPIKey
+
+	ev := testEvent()
+	if !ingest.submit(ev) {
+		t.Fatal("the event should be queued")
+	}
+	envelopes := srv.Envelopes(t)
+	reqs := srv.Requests()
+	if len(reqs) != 1 || len(envelopes) != 1 {
+		t.Fatalf("expected one envelope and nothing else, got %d requests", len(reqs))
+	}
+	r := reqs[0]
+	if r.Method != http.MethodPost || r.Path != "/relay/e" {
+		t.Errorf("want POST /relay/e, got %s %s", r.Method, r.Path)
+	}
+	wantHeaders := map[string]string{
+		"Content-Type":     "application/x-sentry-envelope",
+		"Content-Encoding": "gzip",
+		"User-Agent":       "cronitor-go",
+		"X-Sentry-Auth":    "Sentry sentry_key=" + fakeIngestKey + ", sentry_version=7, sentry_client=cronitor-go/" + Version,
+	}
+	for name, want := range wantHeaders {
+		if got := r.Header.Get(name); got != want {
+			t.Errorf("header %s: want %q, got %q", name, want, got)
+		}
+	}
+	if r.Header.Get("Authorization") != "" {
+		t.Error("the api key must not be sent with an envelope")
+	}
+	env := envelopes[0]
+	host := strings.TrimPrefix(srv.URL, "http://")
+	if want := "http://" + fakeIngestKey + "@" + host + "/relay/1"; env.Header["dsn"] != want {
+		t.Errorf("want dsn %s, got %v", want, env.Header["dsn"])
+	}
+	if env.Header["event_id"] != ev.EventID || env.Event["event_id"] != ev.EventID || !rfc3339Micro.MatchString(fmt.Sprint(env.Header["sent_at"])) {
+		t.Errorf("unexpected envelope header %v", env.Header)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("a sent event should log nothing, got %q", logs.String())
+	}
+}
+
+func TestSubmitWithoutIngestKeySendsNothingAndLogsOnce(t *testing.T) {
+	srv := newTestServer(t, nil)
+	logs := captureLog(t)
+	APIKey = fakeAPIKey
+
+	for i := 0; i < 3; i++ {
+		if ingest.submit(testEvent()) {
+			t.Fatal("nothing should be queued without an ingest key")
+		}
+	}
+	if n := len(srv.Envelopes(t)); n != 0 {
+		t.Errorf("no envelope should be sent, got %d", n)
+	}
+	if got := strings.Count(logs.String(), "No ingest key detected"); got != 1 {
+		t.Errorf("the missing key should be logged once, got %d in %q", got, logs.String())
+	}
+}
+
+func TestDSNAsIngestKeyIsInvalidAndReportedOnce(t *testing.T) {
+	srv := newTestServer(t, nil)
+	logs := captureLog(t)
+	IngestKey = "https://" + fakeIngestKey + "@cronitor.link/1"
+
+	for i := 0; i < 3; i++ {
+		if ingest.submit(testEvent()) {
+			t.Fatal("a DSN is not an ingest key")
+		}
+	}
+	if n := len(srv.Envelopes(t)); n != 0 {
+		t.Errorf("no envelope should be sent, got %d", n)
+	}
+	if got := strings.Count(logs.String(), "\n"); got != 1 || !strings.Contains(logs.String(), "Invalid cronitor.IngestKey or cronitor.IngestURL") {
+		t.Errorf("the invalid key should be logged once, got %q", logs.String())
+	}
+	if strings.Contains(logs.String(), fakeIngestKey) {
+		t.Errorf("the log must not contain the ingest key: %q", logs.String())
+	}
+}
+
+func TestFailedSendsAreLoggedOnceUntilASendSucceeds(t *testing.T) {
+	var status atomic.Int32
+	status.Store(500)
+	statusServer(t, func() int { return int(status.Load()) })
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+
+	send := func(code int32) {
+		status.Store(code)
+		ingest.submit(testEvent())
+		if !Flush(5 * time.Second) {
+			t.Fatal("flush timed out")
+		}
+	}
+	send(500)
+	send(400)
+	send(302)
+	if got := strings.Count(logs.String(), "\n"); got != 1 || !strings.Contains(logs.String(), "HTTP 500") {
+		t.Fatalf("failed sends should be logged once, got %q", logs.String())
+	}
+	send(200)
+	send(503)
+	if got := strings.Count(logs.String(), "\n"); got != 2 || !strings.Contains(logs.String(), "HTTP 503") {
+		t.Fatalf("a failure after a success should be logged again, got %q", logs.String())
+	}
+}
+
+func TestConnectionErrorIsLoggedWithoutTheIngestKey(t *testing.T) {
+	srv := newTestServer(t, nil)
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+	srv.Close()
+
+	ingest.submit(testEvent())
+	if !Flush(5 * time.Second) {
+		t.Fatal("flush timed out")
+	}
+	if got := strings.Count(logs.String(), "\n"); got != 1 || !strings.Contains(logs.String(), "could not send an error event") {
+		t.Fatalf("the failed send should be logged once, got %q", logs.String())
+	}
+	if strings.Contains(logs.String(), fakeIngestKey) {
+		t.Errorf("the log must not contain the ingest key: %q", logs.String())
+	}
+}
+
+func TestRejectedIngestKeyIsReportedOnce(t *testing.T) {
+	var status atomic.Int32
+	statusServer(t, func() int { return int(status.Load()) })
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+
+	for _, code := range []int32{401, 403, 401} {
+		status.Store(code)
+		ingest.submit(testEvent())
+		Flush(5 * time.Second)
+	}
+	if got := strings.Count(logs.String(), "\n"); got != 1 || !strings.Contains(logs.String(), "rejected the ingest key (HTTP 401). Check cronitor.IngestKey") {
+		t.Fatalf("the rejected key should be reported once, got %q", logs.String())
+	}
+	if strings.Contains(logs.String(), fakeIngestKey) {
+		t.Errorf("the log must not contain the ingest key: %q", logs.String())
+	}
+}
+
+func TestRateLimitStopsSendingUntilRetryAfter(t *testing.T) {
+	var status atomic.Int32
+	status.Store(429)
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(int(status.Load()))
+	})
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+	now := time.Now()
+	var clock sync.Mutex
+	ingest.now = func() time.Time {
+		clock.Lock()
+		defer clock.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clock.Lock()
+		now = now.Add(d)
+		clock.Unlock()
+	}
+
+	for i := 0; i < 4; i++ {
+		ingest.submit(testEvent())
+		Flush(5 * time.Second)
+	}
+	if n := len(srv.Requests()); n != 1 {
+		t.Fatalf("events should be dropped while rate limited, got %d requests", n)
+	}
+	if got := ingest.droppedCount(); got != 3 {
+		t.Errorf("want 3 dropped events, got %d", got)
+	}
+	if got := strings.Count(logs.String(), "\n"); got != 2 || !strings.Contains(logs.String(), "30 seconds") {
+		t.Errorf("want one line for the 429 and one for the drops, got %q", logs.String())
+	}
+
+	status.Store(200)
+	advance(29 * time.Second)
+	ingest.submit(testEvent())
+	Flush(5 * time.Second)
+	advance(2 * time.Second)
+	ingest.submit(testEvent())
+	Flush(5 * time.Second)
+	if n := len(srv.Requests()); n != 2 {
+		t.Errorf("sending should resume after Retry-After, got %d requests", n)
+	}
+}
+
+func TestRetryAfterParsing(t *testing.T) {
+	cases := []struct {
+		retryAfter, sentryLimits string
+		want                     time.Duration
+	}{
+		{"", "", 60 * time.Second},
+		{"12", "", 12 * time.Second},
+		{"1.5", "", 1500 * time.Millisecond},
+		{"3600", "", 60 * time.Second},
+		{"-5", "", 0},
+		{"Wed, 21 Oct 2026 07:28:00 GMT", "", 60 * time.Second},
+		{"NaN", "", 60 * time.Second},
+		{"40", "7:error:organization, 99:transaction:key", 7 * time.Second},
+		{"40", "soon:error", 40 * time.Second},
+	}
+	for _, c := range cases {
+		header := http.Header{}
+		if c.retryAfter != "" {
+			header.Set("Retry-After", c.retryAfter)
+		}
+		if c.sentryLimits != "" {
+			header.Set("X-Sentry-Rate-Limits", c.sentryLimits)
+		}
+		if got := retryAfter(header); got != c.want {
+			t.Errorf("Retry-After %q, X-Sentry-Rate-Limits %q: want %v, got %v", c.retryAfter, c.sentryLimits, c.want, got)
+		}
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	})
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+
+	ingest.submit(testEvent())
+	Flush(5 * time.Second)
+	reqs := srv.Requests()
+	if len(reqs) != 1 || reqs[0].Path != "/e" {
+		t.Fatalf("the redirect must not be followed, got %d requests", len(reqs))
+	}
+	if !strings.Contains(logs.String(), "HTTP 307") {
+		t.Errorf("a redirect is a failed send, got log %q", logs.String())
+	}
+}
+
+func TestFullQueueDropsAndCounts(t *testing.T) {
+	release := make(chan struct{})
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) { <-release })
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+	ingest = newIngestTransport(2)
+
+	queued := 0
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		if ingest.submit(testEvent()) {
+			queued++
+		}
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("submit must not block on a full queue, took %v", elapsed)
+	}
+	if queued < 2 || queued > 3 || ingest.droppedCount() != 10-queued {
+		t.Errorf("want 2 or 3 queued and the rest counted as dropped, got %d queued, %d dropped", queued, ingest.droppedCount())
+	}
+	if got := strings.Count(logs.String(), "queue is full"); got != 1 {
+		t.Errorf("the full queue should be logged once, got %q", logs.String())
+	}
+	if Flush(20 * time.Millisecond) {
+		t.Error("Flush should report false while events are still being sent")
+	}
+	close(release)
+	if n := len(srv.Envelopes(t)); n != queued {
+		t.Errorf("want %d envelopes sent after the server answers, got %d", queued, n)
+	}
+}
+
+func TestFlushWithNothingQueuedReturnsAtOnce(t *testing.T) {
+	newTestServer(t, nil)
+	start := time.Now()
+	if !Flush(5 * time.Second) {
+		t.Error("Flush with nothing queued should report true")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Flush with nothing queued took %v", elapsed)
+	}
+}
+
+func TestEnvelopeUsesIngestTimeout(t *testing.T) {
+	release := make(chan struct{})
+	newTestServer(t, func(w http.ResponseWriter, r *http.Request) { <-release })
+	t.Cleanup(func() { close(release) })
+	logs := captureLog(t)
+	IngestKey = fakeIngestKey
+	IngestTimeout = 50 * time.Millisecond
+
+	ingest.submit(testEvent())
+	if !Flush(3 * time.Second) {
+		t.Fatal("the send should give up after IngestTimeout")
+	}
+	if !strings.Contains(logs.String(), "could not send an error event") {
+		t.Errorf("the timeout should be logged as a failed send, got %q", logs.String())
 	}
 }
