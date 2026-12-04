@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -174,5 +175,61 @@ func TestFormatMetrics(t *testing.T) {
 	sort.Strings(got)
 	if strings.Join(got, ",") != "count:500,duration:1.5" {
 		t.Errorf("unexpected metrics %v", got)
+	}
+}
+
+func TestPingsFollowIngestURL(t *testing.T) {
+	srv := newTestServer(t, nil)
+	APIKey = fakeAPIKey
+	PingURL = DefaultPingURL
+	IngestURL = srv.URL + "/prefix/"
+
+	if err := NewMonitor(fakeKey).Ping(PingOptions{}); err != nil {
+		t.Fatalf("ping failed: %v", err)
+	}
+	if want := "/prefix/p/" + fakeAPIKey + "/" + fakeKey; srv.Requests()[0].Path != want {
+		t.Errorf("want path %s, got %s", want, srv.Requests()[0].Path)
+	}
+
+	m := NewMonitor(fakeKey)
+	for ingestURL, want := range map[string]string{
+		"":                               "https://cronitor.link/p/" + fakeAPIKey + "/" + fakeKey,
+		"eu.cronitor.link":               "https://eu.cronitor.link/p/" + fakeAPIKey + "/" + fakeKey,
+		" http://localhost:8080/relay/ ": "http://localhost:8080/relay/p/" + fakeAPIKey + "/" + fakeKey,
+	} {
+		IngestURL = ingestURL
+		if got := m.pingURL(fakeAPIKey); got != want {
+			t.Errorf("IngestURL=%q: want ping url %s, got %s", ingestURL, want, got)
+		}
+	}
+}
+
+func TestExplicitPingURLDecidesWherePingsGo(t *testing.T) {
+	srv := newTestServer(t, nil)
+	APIKey = fakeAPIKey
+	IngestURL = "https://eu.cronitor.link"
+
+	if err := NewMonitor(fakeKey).Ping(PingOptions{}); err != nil {
+		t.Fatalf("ping failed: %v", err)
+	}
+	if n := len(srv.Requests()); n != 1 {
+		t.Fatalf("the ping should go to PingURL, got %d requests", n)
+	}
+}
+
+func TestPingUsesIngestTimeout(t *testing.T) {
+	release := make(chan struct{})
+	newTestServer(t, func(w http.ResponseWriter, r *http.Request) { <-release })
+	t.Cleanup(func() { close(release) })
+	APIKey = fakeAPIKey
+	IngestTimeout = 50 * time.Millisecond
+
+	start := time.Now()
+	err := NewMonitor(fakeKey).Ping(PingOptions{})
+	if err == nil {
+		t.Fatal("a ping slower than IngestTimeout should fail")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("ping should stop after IngestTimeout, took %v", elapsed)
 	}
 }

@@ -21,6 +21,11 @@ func resetSettings() {
 	Environment = ""
 	ConfigPath = ""
 	Timeout = DefaultTimeout
+	IngestKey = ""
+	IngestURL = DefaultIngestURL
+	IngestTimeout = DefaultIngestTimeout
+	Release = ""
+	CaptureExceptions = true
 	PingURL = DefaultPingURL
 	MonitorAPIURL = DefaultMonitorAPIURL
 	Logger = log.New(io.Discard, "", 0)
