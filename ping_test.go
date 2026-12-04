@@ -233,3 +233,21 @@ func TestPingUsesIngestTimeout(t *testing.T) {
 		t.Errorf("ping should stop after IngestTimeout, took %v", elapsed)
 	}
 }
+
+func TestPingErrorsLeaveOutTheAPIKey(t *testing.T) {
+	srv := newTestServer(t, nil)
+	APIKey = fakeAPIKey
+	retryBackoff = 0
+	srv.Close()
+
+	for _, key := range []string{fakeKey, "bad%zzkey"} {
+		err := NewMonitor(key).Ping(PingOptions{State: StateFail})
+		var apiErr *APIError
+		if !asError(err, &apiErr) {
+			t.Fatalf("key %q: expected an APIError, got %v", key, err)
+		}
+		if strings.Contains(err.Error(), fakeAPIKey) {
+			t.Errorf("key %q: the error must not contain the api key: %v", key, err)
+		}
+	}
+}

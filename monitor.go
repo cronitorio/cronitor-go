@@ -2,12 +2,14 @@ package cronitor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -124,14 +126,14 @@ func (m *Monitor) Ping(opts PingOptions) error {
 
 	req, err := http.NewRequest(http.MethodGet, m.pingURL(apiKey), nil)
 	if err != nil {
-		return &APIError{Err: err}
+		return &APIError{Err: withoutAPIKey(err, apiKey)}
 	}
 	req.URL.RawQuery = m.pingParams(opts).Encode()
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := pingClient().Do(req)
 	if err != nil {
-		return &APIError{Err: err}
+		return &APIError{Err: withoutAPIKey(err, apiKey)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -140,6 +142,18 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	}
 	io.Copy(io.Discard, resp.Body) //nolint:errcheck
 	return nil
+}
+
+// withoutAPIKey returns err with the api key masked in the URL that net/http
+// and net/url put in their error text, so the error is safe to log.
+func withoutAPIKey(err error, apiKey string) error {
+	var urlErr *url.Error
+	if apiKey == "" || !errors.As(err, &urlErr) || !strings.Contains(urlErr.URL, apiKey) {
+		return err
+	}
+	masked := *urlErr
+	masked.URL = strings.ReplaceAll(urlErr.URL, apiKey, "<api_key>")
+	return &masked
 }
 
 // OK resets the monitor to a passing state. It is shorthand for
