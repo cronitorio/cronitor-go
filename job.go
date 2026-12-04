@@ -98,7 +98,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	}()
 
 	if err != nil {
-		monitor.Ping(PingOptions{State: StateFail, Message: err.Error(), Metrics: duration(), Series: series}) //nolint:errcheck
+		monitor.Ping(PingOptions{State: StateFail, Message: errorText(err), Metrics: duration(), Series: series}) //nolint:errcheck
 		return out, err
 	}
 
