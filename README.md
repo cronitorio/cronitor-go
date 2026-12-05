@@ -11,6 +11,7 @@ In this guide:
 - [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
+- [Upgrading to 2.0](#upgrading-to-20)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -436,6 +437,19 @@ cronitor.Release = "2.4.1"
 - `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.
+
+## Upgrading to 2.0
+
+Version 2.0 adds error tracking and has these breaking changes for code written against 1.x:
+
+- **The module path is `github.com/cronitorio/cronitor-go/v2`.** Go needs the `/v2` suffix for a major version. Run `go get github.com/cronitorio/cronitor-go/v2` and change `import "github.com/cronitorio/cronitor-go"` to `import "github.com/cronitorio/cronitor-go/v2"`. The package name is still `cronitor`, so the rest of your code compiles as it is.
+- **`cronitor.PingURL` and `cronitor.DefaultPingURL` are removed.** Telemetry pings and error events both go to `cronitor.IngestURL` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`; pings are sent to `{IngestURL}/p/<api_key>/<monitor>`. If you set a custom ping host, set `cronitor.IngestURL` to the host without `/p`. EU accounts use `cronitor.IngestURL = "https://eu.cronitor.link"`. Code that sets `cronitor.PingURL` does not compile.
+- **`cronitor.DefaultPingTimeout` is removed.** Pings use `cronitor.IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, in seconds), which defaults to 5 seconds (`cronitor.DefaultIngestTimeout`) and applies to pings and error events. `cronitor.Timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API.
+- **Errors returned by `Ping` do not contain the API key.** The URL inside the wrapped `*url.Error` shows `<api_key>` in its place.
+- **A failed job waits up to 2 seconds for its error event.** With `cronitor.IngestKey` set, a function run by `cronitor.Job`, `cronitor.NewJob` or `cronitor.RunJob` that returns an error or panics sends an error event after the `fail` ping and waits up to 2 seconds for it to be sent before returning the error or panicking again. Turn it off with `cronitor.CaptureExceptions = false` or `cronitor.WithCaptureExceptions(false)`.
+- **A nil `cronitor.Logger` is silent.** Setting `cronitor.Logger = nil` discards the package's messages. In 1.x the package panicked on the next message.
+
+Nothing else changes until you set `cronitor.IngestKey` (`CRONITOR_INGEST_KEY`): without it no error events are sent and no background goroutine is started.
 
 ## Roadmap
 
