@@ -266,3 +266,18 @@ func TestNilLoggerNeverBreaksAJob(t *testing.T) {
 	CaptureMessage("no ingest key")
 	Flush(5 * time.Second)
 }
+
+func TestCurrentJobGivesTheRunToPassToOtherGoroutines(t *testing.T) {
+	srv := jobServer(t, 0)
+	if _, _, ok := CurrentJob(); ok {
+		t.Error("no job is running")
+	}
+	var key, series string
+	Job("k", func() (any, error) { //nolint:errcheck
+		key, series, _ = CurrentJob()
+		return nil, nil
+	})
+	if key != "k" || series != pingsFor(srv.Requests())[0].Query.Get("series") {
+		t.Errorf("want the job's key and run series, got %q %q", key, series)
+	}
+}

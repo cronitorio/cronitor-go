@@ -172,3 +172,15 @@ func safelyComparable(t reflect.Type) bool {
 	}
 	return true
 }
+
+// CurrentJob returns the monitor key and run series of the job running on
+// the calling goroutine. Captures made on that goroutine are bound to it
+// automatically; pass the two values with WithMonitor and WithSeries to
+// captures made on goroutines the job starts. ok is false outside a job, and
+// in a job that started while IngestKey was not set.
+func CurrentJob() (key, series string, ok bool) {
+	if run := currentRun(); run != nil {
+		return run.monitor, run.series, true
+	}
+	return "", "", false
+}
