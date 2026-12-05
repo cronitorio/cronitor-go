@@ -160,7 +160,7 @@ func (m *Monitor) CaptureMessage(message string, opts ...CaptureOption) (id stri
 func recoverCapture(id *string) {
 	if r := recover(); r != nil {
 		*id = ""
-		Logger.Printf("could not capture an event: panic of type %T", r)
+		logger().Printf("could not capture an event: panic of type %T", r)
 	}
 }
 

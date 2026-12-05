@@ -1,6 +1,7 @@
 package cronitor
 
 import (
+	"io"
 	"log"
 	"math"
 	"os"
@@ -56,7 +57,7 @@ var (
 	MonitorAPIURL = DefaultMonitorAPIURL
 
 	// Logger receives diagnostic messages. Set it to log.New(io.Discard, "", 0)
-	// to silence the package.
+	// or nil to silence the package.
 	Logger = log.New(os.Stderr, "cronitor: ", log.LstdFlags)
 )
 
@@ -104,10 +105,20 @@ func envSeconds(name string, fallback time.Duration) time.Duration {
 	}
 	secs, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	if err != nil || !(secs > 0) || secs > math.MaxInt64/float64(time.Second) {
-		Logger.Printf("ignoring invalid %s %q", name, raw)
+		logger().Printf("ignoring invalid %s %q", name, raw)
 		return fallback
 	}
 	return time.Duration(secs * float64(time.Second))
+}
+
+var discardLogger = log.New(io.Discard, "", 0)
+
+// logger is Logger, or a logger that discards everything when Logger is nil.
+func logger() *log.Logger {
+	if l := Logger; l != nil {
+		return l
+	}
+	return discardLogger
 }
 
 // ingestTimeout is the time allowed for one ping or one error event.

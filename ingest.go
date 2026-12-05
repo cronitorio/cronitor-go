@@ -363,7 +363,7 @@ func (t *ingestTransport) submit(ev *event) bool {
 // submitTracked is submit that also returns a channel closed once the worker
 // has sent or dropped the event.
 func (t *ingestTransport) submitTracked(ev *event) (<-chan struct{}, bool) {
-	logger := Logger
+	logger := logger()
 	if !ingestConfigured() {
 		if t.once(&t.reportedMissingKey) {
 			logger.Print("No ingest key detected. Set cronitor.IngestKey to capture exceptions and messages.")

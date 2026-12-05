@@ -252,3 +252,17 @@ func TestAnErrorIsSentOncePerRun(t *testing.T) {
 		})
 	}
 }
+
+func TestNilLoggerNeverBreaksAJob(t *testing.T) {
+	newTestServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+	IngestKey = fakeIngestKey
+	Logger = nil
+	boom := errors.New("expected")
+
+	if _, err := Job("k", func() (any, error) { return nil, boom }); err != boom {
+		t.Fatalf("job should return its own error, got %v", err)
+	}
+	IngestKey = ""
+	CaptureMessage("no ingest key")
+	Flush(5 * time.Second)
+}

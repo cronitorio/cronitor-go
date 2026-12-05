@@ -120,7 +120,7 @@ const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the 
 func (m *Monitor) Ping(opts PingOptions) error {
 	apiKey := m.APIKey()
 	if apiKey == "" {
-		Logger.Print(noAPIKeyMessage)
+		logger().Print(noAPIKeyMessage)
 		return nil
 	}
 
@@ -290,7 +290,7 @@ func (m *Monitor) Delete() error {
 func (m *Monitor) Pause(hours int) error {
 	apiKey := m.APIKey()
 	if apiKey == "" {
-		Logger.Print(noAPIKeyMessage)
+		logger().Print(noAPIKeyMessage)
 		return nil
 	}
 	resp, err := doAPI(apiRequest{
