@@ -1,4 +1,4 @@
-module github.com/cronitorio/cronitor-go
+module github.com/cronitorio/cronitor-go/v2
 
 go 1.21
 

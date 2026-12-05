@@ -53,4 +53,4 @@ jobs:
           git push origin "${tag}"
       - name: Request pkg.go.dev index
         continue-on-error: true
-        run: curl -sSf "https://proxy.golang.org/github.com/cronitorio/cronitor-go/@v/v${{ steps.version.outputs.version }}.info"
+        run: curl -sSf "https://proxy.golang.org/github.com/cronitorio/cronitor-go/v2/@v/v${{ steps.version.outputs.version }}.info"

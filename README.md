@@ -17,7 +17,7 @@ In this guide:
 ## Installation
 
 ```
-go get github.com/cronitorio/cronitor-go
+go get github.com/cronitorio/cronitor-go/v2
 ```
 
 The package requires Go 1.21 or later and depends only on `gopkg.in/yaml.v3`.
@@ -29,7 +29,7 @@ The package requires Go 1.21 or later and depends only on `gopkg.in/yaml.v3`.
 ```go
 package main
 
-import "github.com/cronitorio/cronitor-go"
+import "github.com/cronitorio/cronitor-go/v2"
 
 func main() {
     // your api keys can found here - https://cronitor.io/settings/api
