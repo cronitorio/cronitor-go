@@ -65,7 +65,7 @@ func syncConfig(rollback bool) error {
 	}
 
 	total := 0
-	for _, section := range []string{"jobs", "checks", "heartbeats"} {
+	for _, section := range []string{"jobs", "checks", "heartbeats", "errors"} {
 		if entries, ok := monitors[section].(map[string]any); ok {
 			total += len(entries)
 		}

@@ -75,7 +75,10 @@ func TestValidateConfig(t *testing.T) {
 	if _, ok := sent["jobs"].(map[string]any)["replenishment-report"]; !ok {
 		t.Errorf("config jobs should be sent, got %v", sent)
 	}
-	if !strings.Contains(logs.String(), "5 monitors validated.") {
+	if _, ok := sent["errors"].(map[string]any)["billing-errors"]; !ok {
+		t.Errorf("config errors should be sent, got %v", sent)
+	}
+	if !strings.Contains(logs.String(), "6 monitors validated.") {
 		t.Errorf("expected validated count to be logged, got %q", logs.String())
 	}
 }
@@ -95,7 +98,7 @@ func TestApplyConfig(t *testing.T) {
 	if _, ok := sent["rollback"]; ok {
 		t.Error("apply must not send rollback")
 	}
-	if !strings.Contains(logs.String(), "5 monitors synced.") {
+	if !strings.Contains(logs.String(), "6 monitors synced.") {
 		t.Errorf("expected synced count to be logged, got %q", logs.String())
 	}
 }

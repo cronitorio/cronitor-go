@@ -16,7 +16,7 @@ func (d MonitorData) Key() string { return d.GetString("key") }
 // Name returns the monitor name.
 func (d MonitorData) Name() string { return d.GetString("name") }
 
-// Type returns the monitor type (job, check or heartbeat).
+// Type returns the monitor type (job, check, heartbeat or error).
 func (d MonitorData) Type() string { return d.GetString("type") }
 
 // Schedule returns the monitor schedule.
