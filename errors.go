@@ -15,6 +15,7 @@ var (
 	ErrAPIValidation    = errors.New("cronitor: api validation error")
 	ErrAuthentication   = errors.New("cronitor: authentication error")
 	ErrAPI              = errors.New("cronitor: api error")
+	ErrErrorAppNotFound = errors.New("cronitor: error app not found")
 )
 
 // MonitorNotFoundError is returned when the Monitor API responds with 404.
@@ -28,6 +29,19 @@ func (e *MonitorNotFoundError) Error() string {
 
 // Is reports whether target is ErrMonitorNotFound.
 func (e *MonitorNotFoundError) Is(target error) bool { return target == ErrMonitorNotFound }
+
+// ErrorAppNotFoundError is returned when the Errors API responds with 404 for
+// an Error App.
+type ErrorAppNotFoundError struct {
+	Key string
+}
+
+func (e *ErrorAppNotFoundError) Error() string {
+	return fmt.Sprintf("cronitor: error app '%s' not found", e.Key)
+}
+
+// Is reports whether target is ErrErrorAppNotFound.
+func (e *ErrorAppNotFoundError) Is(target error) bool { return target == ErrErrorAppNotFound }
 
 // ConfigValidationError is returned when a cronitor.yaml config path is not
 // set or the config file cannot be read.
@@ -50,7 +64,7 @@ func (e *ConfigValidationError) Is(target error) bool { return target == ErrConf
 func (e *ConfigValidationError) Unwrap() error { return e.Err }
 
 // APIValidationError is returned when the Monitor API rejects a request with
-// HTTP 400. Body contains the raw response body describing the problem.
+// HTTP 400, or the Errors API with HTTP 400 or 422. Body contains the raw response body describing the problem.
 type APIValidationError struct {
 	Body string
 }
@@ -62,7 +76,8 @@ func (e *APIValidationError) Error() string {
 // Is reports whether target is ErrAPIValidation.
 func (e *APIValidationError) Is(target error) bool { return target == ErrAPIValidation }
 
-// AuthenticationError is returned when an API key is required but not set.
+// AuthenticationError is returned when an API key is required but not set,
+// or when the Errors API rejects the API key (HTTP 401 or 403).
 type AuthenticationError struct {
 	Message string
 }
