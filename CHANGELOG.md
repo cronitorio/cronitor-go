@@ -9,8 +9,8 @@ All notable changes to this project will be documented in this file.
 - Captures made on the goroutine that runs a job are bound to its run. `CurrentJob` returns the run for other goroutines.
 - `ErrorApp` (`CreateErrorApp`, `ListErrorApps`, `NewErrorApp`) and `ErrorGroup` (`ListErrorGroups`, `NewErrorGroup`) manage Error Apps and Error Groups through the REST API.
 - New settings: `IngestKey`, `IngestURL`, `IngestTimeout`, `Release` and `CaptureExceptions`, read from `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, `CRONITOR_INGEST_TIMEOUT` and `CRONITOR_RELEASE`.
-- Pings go to `IngestURL` (default `https://cronitor.link`), so EU accounts set one host for pings and error events. `PingURL` is deprecated; when set to anything but its default, it still decides where pings go.
-- Pings use `IngestTimeout` (default 5 seconds, as before).
+- Pings go to `{IngestURL}/p` (default `https://cronitor.link`), so EU accounts set one host for pings and error events. `PingURL` and `DefaultPingURL` are removed.
+- Pings use `IngestTimeout` (default 5 seconds, as before). `DefaultPingTimeout` is removed; use `DefaultIngestTimeout`.
 - `ValidateConfig` and `ApplyConfig` count monitors under the `errors` key of `cronitor.yaml`.
 - Errors returned by `Ping` no longer contain the API key.
 - A job that returns an error whose `Error` method panics returns that error, and a nil `Logger` silences the package.

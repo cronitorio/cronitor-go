@@ -424,7 +424,6 @@ cronitor.Release = "2.4.1"
 | `cronitor.IngestTimeout`      | `CRONITOR_INGEST_TIMEOUT` | `5s` (every ping and error event) |
 | `cronitor.Release`            | `CRONITOR_RELEASE`        |                                  |
 | `cronitor.CaptureExceptions`  |                           | `true`                           |
-| `cronitor.PingURL` (deprecated) |                         | `https://cronitor.link/p`        |
 | `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
 | `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
 
@@ -434,7 +433,6 @@ cronitor.Release = "2.4.1"
 - `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
 - `cronitor.Release`: sent as the release of captured events.
 - `cronitor.CaptureExceptions`: whether `cronitor.Job` sends an error event when the job fails.
-- `cronitor.PingURL`: deprecated. When you set it to anything but its default, pings go there and not to `cronitor.IngestURL`. Set `cronitor.IngestURL` instead.
 - `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.

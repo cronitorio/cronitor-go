@@ -47,11 +47,6 @@ var (
 	// event when the job fails. WithCaptureExceptions overrides it per job.
 	CaptureExceptions = true
 
-	// PingURL is the base URL of the telemetry API. When it is changed from
-	// its default, pings are sent to {PingURL}/{api_key}/{monitor_key}.
-	//
-	// Deprecated: set IngestURL, which moves pings and error events together.
-	PingURL = DefaultPingURL
 	// MonitorAPIURL is the base URL of the Monitor API. Override it to point
 	// at a test server. Error App and Error Group calls use the same URL
 	// without its last path segment.
@@ -67,13 +62,7 @@ const (
 	DefaultTimeout       = 10 * time.Second
 	DefaultIngestTimeout = 5 * time.Second
 	DefaultIngestURL     = "https://cronitor.link"
-	DefaultPingURL       = "https://cronitor.link/p"
 	DefaultMonitorAPIURL = "https://cronitor.io/api/monitors"
-
-	// DefaultPingTimeout is the default of IngestTimeout.
-	//
-	// Deprecated: use DefaultIngestTimeout.
-	DefaultPingTimeout = DefaultIngestTimeout
 )
 
 func init() {
@@ -140,13 +129,4 @@ func ingestBaseURL() string {
 		raw = "https://" + raw
 	}
 	return strings.TrimRight(raw, "/")
-}
-
-// pingBaseURL is the URL pings are sent under: PingURL when it was changed
-// from its default, otherwise {IngestURL}/p.
-func pingBaseURL() string {
-	if custom := strings.TrimSpace(PingURL); custom != "" && custom != DefaultPingURL {
-		return strings.TrimRight(custom, "/")
-	}
-	return ingestBaseURL() + "/p"
 }

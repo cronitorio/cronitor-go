@@ -163,7 +163,7 @@ func (m *Monitor) OK() error {
 }
 
 func (m *Monitor) pingURL(apiKey string) string {
-	return fmt.Sprintf("%s/%s/%s", pingBaseURL(), apiKey, m.Key)
+	return fmt.Sprintf("%s/p/%s/%s", ingestBaseURL(), apiKey, m.Key)
 }
 
 func (m *Monitor) pingParams(opts PingOptions) url.Values {

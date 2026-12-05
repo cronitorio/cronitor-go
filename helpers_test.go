@@ -27,7 +27,6 @@ func resetSettings() {
 	IngestTimeout = DefaultIngestTimeout
 	Release = ""
 	CaptureExceptions = true
-	PingURL = DefaultPingURL
 	MonitorAPIURL = DefaultMonitorAPIURL
 	Logger = log.New(io.Discard, "", 0)
 	resetIngest()
@@ -78,7 +77,6 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) *testServer {
 		}
 	}))
 	resetSettings()
-	PingURL = ts.URL + "/p"
 	IngestURL = ts.URL
 	MonitorAPIURL = ts.URL + "/api/monitors"
 	retryBackoff = time.Millisecond

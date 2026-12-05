@@ -15,7 +15,7 @@ const (
 	fakeAPIKey = "ping-api-key"
 )
 
-func TestPingURLAndDefaults(t *testing.T) {
+func TestPingRequestDefaults(t *testing.T) {
 	srv := newTestServer(t, nil)
 	APIKey = fakeAPIKey
 
@@ -181,7 +181,6 @@ func TestFormatMetrics(t *testing.T) {
 func TestPingsFollowIngestURL(t *testing.T) {
 	srv := newTestServer(t, nil)
 	APIKey = fakeAPIKey
-	PingURL = DefaultPingURL
 	IngestURL = srv.URL + "/prefix/"
 
 	if err := NewMonitor(fakeKey).Ping(PingOptions{}); err != nil {
@@ -201,19 +200,6 @@ func TestPingsFollowIngestURL(t *testing.T) {
 		if got := m.pingURL(fakeAPIKey); got != want {
 			t.Errorf("IngestURL=%q: want ping url %s, got %s", ingestURL, want, got)
 		}
-	}
-}
-
-func TestExplicitPingURLDecidesWherePingsGo(t *testing.T) {
-	srv := newTestServer(t, nil)
-	APIKey = fakeAPIKey
-	IngestURL = "https://eu.cronitor.link"
-
-	if err := NewMonitor(fakeKey).Ping(PingOptions{}); err != nil {
-		t.Fatalf("ping failed: %v", err)
-	}
-	if n := len(srv.Requests()); n != 1 {
-		t.Fatalf("the ping should go to PingURL, got %d requests", n)
 	}
 }
 
