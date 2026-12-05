@@ -10,12 +10,13 @@ import (
 // errors.As with the struct types below to inspect details such as the HTTP
 // status code or response body.
 var (
-	ErrMonitorNotFound  = errors.New("cronitor: monitor not found")
-	ErrConfigValidation = errors.New("cronitor: config validation error")
-	ErrAPIValidation    = errors.New("cronitor: api validation error")
-	ErrAuthentication   = errors.New("cronitor: authentication error")
-	ErrAPI              = errors.New("cronitor: api error")
-	ErrErrorAppNotFound = errors.New("cronitor: error app not found")
+	ErrMonitorNotFound    = errors.New("cronitor: monitor not found")
+	ErrConfigValidation   = errors.New("cronitor: config validation error")
+	ErrAPIValidation      = errors.New("cronitor: api validation error")
+	ErrAuthentication     = errors.New("cronitor: authentication error")
+	ErrAPI                = errors.New("cronitor: api error")
+	ErrErrorAppNotFound   = errors.New("cronitor: error app not found")
+	ErrErrorGroupNotFound = errors.New("cronitor: error group not found")
 )
 
 // MonitorNotFoundError is returned when the Monitor API responds with 404.
@@ -42,6 +43,23 @@ func (e *ErrorAppNotFoundError) Error() string {
 
 // Is reports whether target is ErrErrorAppNotFound.
 func (e *ErrorAppNotFoundError) Is(target error) bool { return target == ErrErrorAppNotFound }
+
+// ErrorGroupNotFoundError is returned when the Errors API responds with 404
+// for an Error Group, or for one of its events when EventID is set.
+type ErrorGroupNotFoundError struct {
+	Key     string
+	EventID string
+}
+
+func (e *ErrorGroupNotFoundError) Error() string {
+	if e.EventID != "" {
+		return fmt.Sprintf("cronitor: error event '%s' not found", e.EventID)
+	}
+	return fmt.Sprintf("cronitor: error group '%s' not found", e.Key)
+}
+
+// Is reports whether target is ErrErrorGroupNotFound.
+func (e *ErrorGroupNotFoundError) Is(target error) bool { return target == ErrErrorGroupNotFound }
 
 // ConfigValidationError is returned when a cronitor.yaml config path is not
 // set or the config file cannot be read.
