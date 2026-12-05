@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fakeMonitorAPIKey = "cb54ac4fd16142469f2d84fc1bbebd84XXXDEADXXX"
@@ -209,6 +210,17 @@ func TestPauseAndUnpause(t *testing.T) {
 	}
 	if reqs[0].Header.Get("User-Agent") != "cronitor-go/"+Version {
 		t.Error("pause must send User-Agent")
+	}
+}
+
+func TestPauseUsesTimeout(t *testing.T) {
+	newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+	})
+	APIKey = fakeMonitorAPIKey
+	Timeout = 20 * time.Millisecond
+	if err := NewMonitor("k").Pause(1); !errors.Is(err, ErrAPI) {
+		t.Fatalf("pause must give up after Timeout, got %v", err)
 	}
 }
 

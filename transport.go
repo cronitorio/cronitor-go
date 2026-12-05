@@ -91,9 +91,10 @@ func newClient(timeout time.Duration, maxRetries int, backoff time.Duration) *ht
 	}
 }
 
-// pingClient returns the client used for telemetry pings (5 second timeout).
+// pingClient returns the client used for telemetry pings, honouring the
+// package IngestTimeout setting.
 func pingClient() *http.Client {
-	return newClient(DefaultPingTimeout, defaultMaxRetries, retryBackoff)
+	return newClient(ingestTimeout(), defaultMaxRetries, retryBackoff)
 }
 
 // apiClient returns the client used for Monitor API calls, honouring the

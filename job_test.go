@@ -264,3 +264,23 @@ func TestNewJobQueuesAttributesBeforeFirstRun(t *testing.T) {
 		t.Fatalf("expected attributes queued at wrap time, got %v", queued)
 	}
 }
+
+func TestJobErrorWhoseTextPanicsIsReturnedUnchanged(t *testing.T) {
+	srv := newTestServer(t, nil)
+	APIKey = fakeAPIKey
+
+	var typedNil *nilReceiverError
+	for _, jobErr := range []error{panickyError{}, typedNil} {
+		_, err := Job("k", func() (any, error) { return nil, jobErr })
+		if err != jobErr {
+			t.Fatalf("job should return its own error, got %#v", err)
+		}
+	}
+	pings := pingsFor(srv.Requests())
+	if len(pings) != 4 || pings[1].Query.Get("state") != "fail" || pings[3].Query.Get("state") != "fail" {
+		t.Fatalf("each run should send run and fail pings, got %d", len(pings))
+	}
+	if got := pings[1].Query.Get("message"); got != "<unprintable cronitor.panickyError>" {
+		t.Errorf("unexpected fail message %q", got)
+	}
+}

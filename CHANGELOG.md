@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2.0.0
+
+### Breaking changes
+
+- The module path is `github.com/cronitorio/cronitor-go/v2`. Change your imports and run `go get github.com/cronitorio/cronitor-go/v2`.
+- `PingURL` and `DefaultPingURL` are removed. Pings go to `{IngestURL}/p`, so one setting moves pings and error events together. EU accounts set `IngestURL = "https://eu.cronitor.link"`.
+- `DefaultPingTimeout` is removed. Pings use `IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, default 5 seconds, `DefaultIngestTimeout`), which also applies to error events. `Timeout` applies to REST API calls.
+- Errors returned by `Ping` do not contain the API key: it is masked as `<api_key>` in the URL of the wrapped `*url.Error`.
+- With `IngestKey` set, a job run by `Job`, `NewJob` or `RunJob` that returns an error or panics sends an error event after the `fail` ping and waits up to 2 seconds for it before it returns or panics again. Turn it off with `CaptureExceptions = false` or `WithCaptureExceptions(false)`.
+- A nil `Logger` silences the package.
+- `Pause` and `Unpause` use `Timeout` (`CRONITOR_TIMEOUT`, default 10 seconds), like every other REST API call. In 1.x they used the 5 second ping timeout.
+
+### Added
+
+- Error tracking: `CaptureException` and `CaptureMessage`, also on `Monitor`, send errors and messages to an Error App from a background goroutine. Options: `WithMonitor`, `WithSeries`, `WithLevel`, `WithTags`, `WithExtra` and `WithFingerprint`. `Flush` waits for queued events.
+- `Job`, `NewJob` and `RunJob` bind their error event to the monitor and run series. An error already captured during the run is not sent again. Nothing is sent without an ingest key.
+- Captures made on the goroutine that runs a job are bound to its run. `CurrentJob` returns the run for other goroutines.
+- `ErrorApp` (`CreateErrorApp`, `ListErrorApps`, `NewErrorApp`) and `ErrorGroup` (`ListErrorGroups`, `NewErrorGroup`) manage Error Apps and Error Groups through the REST API.
+- New settings: `IngestKey`, `IngestURL`, `IngestTimeout`, `Release` and `CaptureExceptions`, read from `CRONITOR_INGEST_KEY`, `CRONITOR_INGEST_URL`, `CRONITOR_INGEST_TIMEOUT` and `CRONITOR_RELEASE`. `IngestURL` defaults to `https://cronitor.link`.
+- `ValidateConfig` and `ApplyConfig` count monitors under the `errors` key of `cronitor.yaml`.
+
+### Fixed
+
+- A job that returns an error whose `Error` method panics returns that error.
+
 ## 1.0.1
 
 - The `User-Agent` header now includes the package version, for example `cronitor-go/1.0.1`.

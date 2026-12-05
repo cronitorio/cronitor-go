@@ -54,18 +54,18 @@ func syncConfig(rollback bool) error {
 	}
 	config, err := ReadConfig(ConfigPath)
 	if err != nil {
-		Logger.Print(err)
+		logger().Print(err)
 		return err
 	}
 
 	monitors, err := PutMonitorsYAML(config, PutOptions{Rollback: rollback})
 	if err != nil {
-		Logger.Print(err)
+		logger().Print(err)
 		return err
 	}
 
 	total := 0
-	for _, section := range []string{"jobs", "checks", "heartbeats"} {
+	for _, section := range []string{"jobs", "checks", "heartbeats", "errors"} {
 		if entries, ok := monitors[section].(map[string]any); ok {
 			total += len(entries)
 		}
@@ -78,7 +78,7 @@ func syncConfig(rollback bool) error {
 	if rollback {
 		verb = "validated"
 	}
-	Logger.Printf("%d monitor%s %s.", total, plural, verb)
+	logger().Printf("%d monitor%s %s.", total, plural, verb)
 	return nil
 }
 

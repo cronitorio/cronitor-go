@@ -2,6 +2,7 @@ package cronitor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -116,20 +117,20 @@ const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the 
 func (m *Monitor) Ping(opts PingOptions) error {
 	apiKey := m.APIKey()
 	if apiKey == "" {
-		Logger.Print(noAPIKeyMessage)
+		logger().Print(noAPIKeyMessage)
 		return nil
 	}
 
 	req, err := http.NewRequest(http.MethodGet, m.pingURL(apiKey), nil)
 	if err != nil {
-		return &APIError{Err: err}
+		return &APIError{Err: withoutAPIKey(err, apiKey)}
 	}
 	req.URL.RawQuery = m.pingParams(opts).Encode()
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := pingClient().Do(req)
 	if err != nil {
-		return &APIError{Err: err}
+		return &APIError{Err: withoutAPIKey(err, apiKey)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -140,6 +141,18 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	return nil
 }
 
+// withoutAPIKey returns err with the api key masked in the URL that net/http
+// and net/url put in their error text, so the error is safe to log.
+func withoutAPIKey(err error, apiKey string) error {
+	var urlErr *url.Error
+	if apiKey == "" || !errors.As(err, &urlErr) || !strings.Contains(urlErr.URL, apiKey) {
+		return err
+	}
+	masked := *urlErr
+	masked.URL = strings.ReplaceAll(urlErr.URL, apiKey, "<api_key>")
+	return &masked
+}
+
 // OK resets the monitor to a passing state. It is shorthand for
 // Ping(PingOptions{State: StateOK}).
 func (m *Monitor) OK() error {
@@ -147,7 +160,7 @@ func (m *Monitor) OK() error {
 }
 
 func (m *Monitor) pingURL(apiKey string) string {
-	return fmt.Sprintf("%s/%s/%s", strings.TrimRight(PingURL, "/"), apiKey, m.Key)
+	return fmt.Sprintf("%s/p/%s/%s", ingestBaseURL(), apiKey, m.Key)
 }
 
 func (m *Monitor) pingParams(opts PingOptions) url.Values {
@@ -274,14 +287,13 @@ func (m *Monitor) Delete() error {
 func (m *Monitor) Pause(hours int) error {
 	apiKey := m.APIKey()
 	if apiKey == "" {
-		Logger.Print(noAPIKeyMessage)
+		logger().Print(noAPIKeyMessage)
 		return nil
 	}
 	resp, err := doAPI(apiRequest{
 		method: http.MethodGet,
 		url:    fmt.Sprintf("%s/pause/%d", monitorAPIURL(m.Key), hours),
 		apiKey: apiKey,
-		client: pingClient(),
 	})
 	if err != nil {
 		return err
