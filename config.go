@@ -53,7 +53,8 @@ var (
 	// Deprecated: set IngestURL, which moves pings and error events together.
 	PingURL = DefaultPingURL
 	// MonitorAPIURL is the base URL of the Monitor API. Override it to point
-	// at a test server.
+	// at a test server. Error App and Error Group calls use the same URL
+	// without its last path segment.
 	MonitorAPIURL = DefaultMonitorAPIURL
 
 	// Logger receives diagnostic messages. Set it to log.New(io.Discard, "", 0)

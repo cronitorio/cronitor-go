@@ -72,9 +72,8 @@ func PutMonitors(monitors []map[string]any, opts PutOptions) ([]*Monitor, error)
 
 // PutMonitorsYAML creates or updates monitors from a YAML-style document with
 // top-level jobs, checks, heartbeats and errors keys (the shape of
-// cronitor.yaml).
-// The document is sent to {MonitorAPIURL}.yaml and the parsed YAML response
-// is returned.
+// cronitor.yaml). The document is sent to {MonitorAPIURL}.yaml and the
+// parsed YAML response is returned.
 func PutMonitorsYAML(document map[string]any, opts PutOptions) (map[string]any, error) {
 	payload := make(map[string]any, len(document)+1)
 	for k, v := range document {

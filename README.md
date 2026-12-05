@@ -8,6 +8,7 @@ In this guide:
 - [Installation](#installation)
 - [Monitoring Background Jobs](#monitoring-background-jobs)
 - [Sending Telemetry Events](#sending-telemetry-events)
+- [Error Tracking](#error-tracking)
 - [Configuring Monitors](#configuring-monitors)
 - [Package Configuration & Env Vars](#package-configuration)
 - [Roadmap](#roadmap)
@@ -55,7 +56,7 @@ sendInvoicesJob := cronitor.NewJob("send-invoices", sendInvoices)
 sendInvoicesJob() // pings run, then complete or fail
 ```
 
-Options: `cronitor.WithJobEnv("staging")` sends the pings with a specific environment, and `cronitor.WithLogOutput(false)` stops the function's return value being sent as the message of the `complete` event.
+Options: `cronitor.WithJobEnv("staging")` sends the pings with a specific environment, `cronitor.WithLogOutput(false)` stops the function's return value being sent as the message of the `complete` event, and `cronitor.WithCaptureExceptions(false)` stops a failure being sent as an error event (see [Error Tracking](#errors-inside-cronitorjob)).
 
 #### You can provide monitor attributes that will be synced when your app starts
 
@@ -111,6 +112,113 @@ monitor.Ping(cronitor.PingOptions{
 
 Per-monitor overrides are available as options: `cronitor.WithAPIKey`, `cronitor.WithAPIVersion` and `cronitor.WithEnv`.
 
+## Error Tracking
+
+Cronitor captures errors and messages natively, with no extra dependency. Events are sent from a background goroutine, so your code never waits on the network: each request times out after `cronitor.IngestTimeout` (default 5 seconds), and no error or panic from the SDK reaches your code. A send that fails is logged once; later failures are not logged until a send succeeds.
+
+Set `cronitor.IngestKey` (or the `CRONITOR_INGEST_KEY` environment variable) to the ingest key of an Error App, created in the Cronitor dashboard or with `cronitor.CreateErrorApp`. `cronitor.IngestURL` is optional and defaults to `https://cronitor.link`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.cronitor.link`:
+
+```go
+cronitor.IngestKey = "<ingest_key>"                // or CRONITOR_INGEST_KEY
+// cronitor.IngestURL = "https://eu.cronitor.link" // EU accounts only, or CRONITOR_INGEST_URL
+cronitor.Environment = "production"                // optional, or CRONITOR_ENVIRONMENT
+cronitor.Release = "2.4.1"                         // optional, or CRONITOR_RELEASE
+```
+
+#### Capturing errors and messages
+
+```go
+if err := importOrders(); err != nil {
+    cronitor.CaptureException(err,
+        cronitor.WithMonitor("import-orders"),
+        cronitor.WithLevel(cronitor.LevelError),
+        cronitor.WithTags(map[string]string{"region": "us-east-1"}),
+        cronitor.WithExtra(map[string]any{"batch": 42}),
+        cronitor.WithFingerprint("import-orders", "timeout"),
+    )
+}
+
+cronitor.CaptureMessage("Disk 90% full",
+    cronitor.WithLevel(cronitor.LevelWarning),
+    cronitor.WithTags(map[string]string{"host": "worker-1"}),
+    cronitor.WithExtra(map[string]any{"mount": "/var"}),
+    cronitor.WithFingerprint("disk-space-warning"),
+)
+
+// bound to a monitor and its environment
+monitor := cronitor.NewMonitor("import-orders")
+monitor.CaptureException(err)
+monitor.CaptureMessage("Import finished with warnings", cronitor.WithLevel(cronitor.LevelWarning))
+```
+
+`CaptureException` and `CaptureMessage` return the event id, or `""` if nothing was queued (for example when `cronitor.IngestKey` is not set, or the error is `nil`). The default level is `error` for errors and `info` for messages; the levels are `LevelFatal`, `LevelError`, `LevelWarning`, `LevelInfo` and `LevelDebug`. `WithSeries` binds the event to one run of its monitor.
+
+An error event holds the errors it wraps (`errors.Unwrap` and `errors.Join`, at most 10, oldest cause first), the hostname, release and environment. Go errors carry no stack trace, so the event has the stack of the goroutine that called `CaptureException`, with five lines of source context where the source file can be read. Local variables are never sent. `WithFingerprint` takes one or more strings for custom grouping; leave it out to use Cronitor's default grouping. Fields are capped (for example 4000 characters for messages and strings in `WithExtra`, 50 tags), and an event over 900 KB loses its source context, then its extra data, then all but the last 20 frames.
+
+Up to 1000 events wait in the queue; more are dropped and counted. Go has no hook that runs when a program exits, so call `cronitor.Flush` before `main` returns, or at the end of a serverless handler. It waits up to the timeout you give and reports whether every queued event was sent:
+
+```go
+defer cronitor.Flush(2 * time.Second)
+```
+
+#### Errors inside `cronitor.Job`
+
+When the function given to `cronitor.Job`, `cronitor.RunJob` or `cronitor.NewJob` returns an error or panics, the `fail` ping is sent first, then one unhandled error event bound to the same monitor and run series. For a returned error the event has the stack where the job was called; for a panic, the stack at the panic. The job waits up to 2 seconds for the event to be sent, then returns your error unchanged or panics again with the same value. Without an ingest key nothing changes.
+
+Auto-capture is on by default. Turn it off for every job or for one job:
+
+```go
+cronitor.CaptureExceptions = false
+
+cronitor.Job("import-orders", importOrders, cronitor.WithCaptureExceptions(false))
+```
+
+An error is sent once: if your code passed it to `CaptureException` while the job ran, or an inner `cronitor.Job` captured it, it is not sent again when the job fails with it. Errors are matched by identity: pointers (such as the errors from `errors.New` and `fmt.Errorf`) by address, and other values only when they can be compared safely. An error of a struct type that holds a slice, map, function or interface is sent each time. Explicit `CaptureException` calls always send.
+
+Errors and messages captured on the goroutine that runs a job are bound to its monitor and run automatically. Goroutines started inside the job are not: read the run with `cronitor.CurrentJob()` before you start them and pass it on:
+
+```go
+cronitor.Job("import-orders", func() (any, error) {
+    key, series, _ := cronitor.CurrentJob()
+    go func() {
+        if err := importBatch(); err != nil {
+            cronitor.CaptureException(err, cronitor.WithMonitor(key), cronitor.WithSeries(series))
+        }
+    }()
+    return importOrders()
+})
+```
+
+#### Managing Error Apps and Error Groups
+
+Use `cronitor.ErrorApp` and `cronitor.ErrorGroup` with your REST API key (`cronitor.APIKey`):
+
+```go
+cronitor.APIKey = "apiKey123"
+
+// Create and manage Error Apps
+app, err := cronitor.CreateErrorApp("Billing API", nil)
+data, err := app.Data()
+fmt.Println(app.Key, data.GetString("ingest_key"), data.GetString("ingest_url"))
+
+apps, err := cronitor.ListErrorApps(cronitor.ErrorAppListOptions{Page: 1, PageSize: 50})
+_, err = app.Update(map[string]any{"name": "Payments API"})
+_, err = app.RotateKey() // refreshes the ingest key in app.Data(); the old key stops working at once
+err = app.Delete()
+
+// Query and triage Error Groups
+groups, err := cronitor.ListErrorGroups(cronitor.ErrorGroupListOptions{App: "app_0123456789abcdef", Status: "open", Env: "production"})
+group := cronitor.NewErrorGroup("err_0123456789abcdef")
+groupData, err := group.Data()
+fmt.Println(groupData.GetString("title"))
+_, err = group.Update("resolved", "production")
+
+events, err := group.Events(cronitor.ErrorEventOptions{Env: "production", Limit: 25})
+event, err := group.Event(events.GetString("data", "0", "event_id"))
+```
+
+`ListErrorApps` and `ListErrorGroups` return one page (default 50 rows). Set `AutoPaginate: true` to fetch every page. The API returns at most 200 rows in a page, so a larger `PageSize` is sent as 200. An unknown key gives an error that matches `cronitor.ErrErrorAppNotFound` or `cronitor.ErrErrorGroupNotFound`.
+
 ## Configuring Monitors
 
 ### YAML Configuration File
@@ -137,7 +245,7 @@ cronitor.Timeout = 30 * time.Second
 cronitor.ApplyConfig()
 ```
 
-The `cronitor.yaml` file includes three top level keys `jobs`, `checks`, `heartbeats`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes).
+The `cronitor.yaml` file supports four top level keys: `jobs`, `checks`, `heartbeats` and `errors`. You can configure monitors under each key by defining [monitors](https://cronitor.io/docs/monitor-api#attributes). Monitors under `errors` have type `error`; their `error` object and `error.*` assertions are described in the [Errors API](https://cronitor.io/docs/errors-api#error-alerting-typeerror-monitors) documentation.
 
 ```yaml
 jobs:
@@ -179,6 +287,18 @@ heartbeats:
             alerts: ['deploys-slack']
             events: true # send alert when the event occurs
 
+errors:
+    billing-errors:
+        error: # which error events this monitor watches
+            apps:
+                - app_0123456789abcdef
+            level: [error, fatal]
+        assertions: # when it alerts
+            - error.new = 0
+            - error.group_count < 25 over 5 minutes
+        notify:
+            - devops-alert-pagerduty
+
 ```
 #### Async Uploads
 If you are working with large YAML files (300+ monitors), you may hit timeouts when trying to sync monitors in a single http request. This workload can be processed asynchronously by adding the key `async: true` to the config file. The request will immediately return a `batch_key`. If a `webhook_url` parameter is included, Cronitor will POST to that URL with the results of the background processing and will include the `batch_key` matching the one returned in the initial response.
@@ -213,7 +333,7 @@ monitors, err := cronitor.PutMonitors([]map[string]any{
 }, cronitor.PutOptions{})
 ```
 
-Pass `cronitor.PutOptions{Rollback: true}` to validate the monitors without saving them. A `400` response is returned as a `*cronitor.APIValidationError`. `cronitor.PutMonitorsYAML` accepts a document in the `cronitor.yaml` shape (`jobs`, `checks`, `heartbeats`) and `cronitor.AsYAML` downloads all of your monitors as YAML.
+Pass `cronitor.PutOptions{Rollback: true}` to validate the monitors without saving them. A `400` response is returned as a `*cronitor.APIValidationError`. `cronitor.PutMonitorsYAML` accepts a document in the `cronitor.yaml` shape (`jobs`, `checks`, `heartbeats`, `errors`) and `cronitor.AsYAML` downloads all of your monitors as YAML.
 
 ### Listing and Inspecting Monitors
 
@@ -277,29 +397,45 @@ monitor.Delete()  // destroy the monitor
 
 ### Errors
 
-Every error returned by the package wraps one of the sentinels `cronitor.ErrMonitorNotFound`, `cronitor.ErrConfigValidation`, `cronitor.ErrAPIValidation`, `cronitor.ErrAuthentication` and `cronitor.ErrAPI`, so they can be checked with `errors.Is`. The concrete types `*cronitor.MonitorNotFoundError`, `*cronitor.ConfigValidationError`, `*cronitor.APIValidationError`, `*cronitor.AuthenticationError` and `*cronitor.APIError` carry details (key, HTTP status code, response body) and can be extracted with `errors.As`.
+Every error returned by the package wraps one of the sentinels `cronitor.ErrMonitorNotFound`, `cronitor.ErrErrorAppNotFound`, `cronitor.ErrErrorGroupNotFound`, `cronitor.ErrConfigValidation`, `cronitor.ErrAPIValidation`, `cronitor.ErrAuthentication` and `cronitor.ErrAPI`, so they can be checked with `errors.Is`. The concrete types `*cronitor.MonitorNotFoundError`, `*cronitor.ErrorAppNotFoundError`, `*cronitor.ErrorGroupNotFoundError`, `*cronitor.ConfigValidationError`, `*cronitor.APIValidationError`, `*cronitor.AuthenticationError` and `*cronitor.APIError` carry details (key, HTTP status code, response body) and can be extracted with `errors.As`.
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key`, which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `APIVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
+The package needs to be configured with your account's `API key` (for pings and the REST API), which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `APIVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
 ```go
 // your api keys can found here - https://cronitor.io/settings
 cronitor.APIKey = "apiKey123"
 cronitor.APIVersion = "2020-10-01"
 cronitor.Environment = "cluster_1_prod"
+cronitor.IngestKey = "<ingest_key>"
+cronitor.Release = "2.4.1"
 ```
 
-| Setting                 | Environment variable   | Default                          |
-|-------------------------|------------------------|----------------------------------|
-| `cronitor.APIKey`       | `CRONITOR_API_KEY`     |                                  |
-| `cronitor.APIVersion`   | `CRONITOR_API_VERSION` |                                  |
-| `cronitor.Environment`  | `CRONITOR_ENVIRONMENT` |                                  |
-| `cronitor.Timeout`      | `CRONITOR_TIMEOUT`     | `10s` (Monitor API calls)        |
-| `cronitor.ConfigPath`   | `CRONITOR_CONFIG`      |                                  |
-| `cronitor.PingURL`      |                        | `https://cronitor.link/p`        |
-| `cronitor.MonitorAPIURL`|                        | `https://cronitor.io/api/monitors` |
-| `cronitor.Logger`       |                        | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
+| Setting                       | Environment variable      | Default                          |
+|-------------------------------|---------------------------|----------------------------------|
+| `cronitor.APIKey`             | `CRONITOR_API_KEY`        |                                  |
+| `cronitor.APIVersion`         | `CRONITOR_API_VERSION`    |                                  |
+| `cronitor.Environment`        | `CRONITOR_ENVIRONMENT`    |                                  |
+| `cronitor.Timeout`            | `CRONITOR_TIMEOUT`        | `10s` (REST API calls)           |
+| `cronitor.ConfigPath`         | `CRONITOR_CONFIG`         |                                  |
+| `cronitor.IngestKey`          | `CRONITOR_INGEST_KEY`     |                                  |
+| `cronitor.IngestURL`          | `CRONITOR_INGEST_URL`     | `https://cronitor.link`          |
+| `cronitor.IngestTimeout`      | `CRONITOR_INGEST_TIMEOUT` | `5s` (every ping and error event) |
+| `cronitor.Release`            | `CRONITOR_RELEASE`        |                                  |
+| `cronitor.CaptureExceptions`  |                           | `true`                           |
+| `cronitor.PingURL` (deprecated) |                         | `https://cronitor.link/p`        |
+| `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
+| `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
+
+- `cronitor.IngestKey`: the ingest key of an Error App. Errors and messages are captured only when it is set. It is a bare key: a URL or a DSN is not accepted.
+- `cronitor.IngestURL`: the one host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api_key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
+- `cronitor.IngestTimeout`: the time allowed for each request to the ingest host, that is every telemetry ping and every error event. A value that is not a positive number gives 5 seconds.
+- `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
+- `cronitor.Release`: sent as the release of captured events.
+- `cronitor.CaptureExceptions`: whether `cronitor.Job` sends an error event when the job fails.
+- `cronitor.PingURL`: deprecated. When you set it to anything but its default, pings go there and not to `cronitor.IngestURL`. Set `cronitor.IngestURL` instead.
+- `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.
 
