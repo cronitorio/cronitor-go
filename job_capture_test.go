@@ -121,3 +121,43 @@ func TestFailedJobWaitsAtMostJobEventWait(t *testing.T) {
 		t.Errorf("the job should wait for its event about jobEventWait, took %v", elapsed)
 	}
 }
+
+func explode(value any) { panic(value) }
+
+func TestPanickingJobSendsTheStackAtThePanicAndPanicsAgain(t *testing.T) {
+	srv := jobServer(t, 0)
+	boom := errors.New("boom")
+
+	for _, value := range []any{boom, "kaboom"} {
+		func() {
+			defer func() {
+				if r := recover(); r != value {
+					t.Errorf("the job should panic again with %v, got %v", value, r)
+				}
+			}()
+			Job("k", func() (any, error) { explode(value); return nil, nil }) //nolint:errcheck
+		}()
+	}
+
+	envelopes := srv.Envelopes(t)
+	if len(envelopes) != 2 {
+		t.Fatalf("want one event per panicking run, got %d", len(envelopes))
+	}
+	for i, want := range []struct{ typ, value string }{{"*errors.errorString", "boom"}, {"panic", "kaboom"}} {
+		ev := envelopes[i].Event
+		if ev["tags"].(map[string]any)["cronitor.monitor"] != "k" {
+			t.Errorf("event %d should be bound to the job", i)
+		}
+		v := sentExceptions(t, ev)[0]
+		if v["type"] != want.typ || v["value"] != want.value {
+			t.Errorf("event %d: want %s %q, got %v %v", i, want.typ, want.value, v["type"], v["value"])
+		}
+		if m := v["mechanism"].(map[string]any); m["type"] != "cronitor.job" || m["handled"] != false {
+			t.Errorf("event %d: a panic is unhandled with mechanism cronitor.job, got %v", i, m)
+		}
+		frames := valueFrames(v)
+		if last := frames[len(frames)-1].(map[string]any); last["function"] != "explode" {
+			t.Errorf("event %d: the panicking function should be the last frame, got %v", i, last["function"])
+		}
+	}
+}

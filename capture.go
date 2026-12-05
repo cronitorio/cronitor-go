@@ -269,10 +269,14 @@ func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue
 	mech.Type = truncate(mech.Type, maxMechanismLength)
 	values := make([]exceptionValue, 0, len(chain))
 	for i := len(chain) - 1; i >= 0; i-- {
+		typ, module := typeName(chain[i]), typePackage(chain[i])
+		if _, ok := chain[i].(panicError); ok {
+			typ, module = "panic", ""
+		}
 		values = append(values, exceptionValue{
-			Type:      truncate(typeName(chain[i]), maxTypeLength),
+			Type:      truncate(typ, maxTypeLength),
 			Value:     truncate(errorText(chain[i]), maxValueLength),
-			Module:    typePackage(chain[i]),
+			Module:    module,
 			Mechanism: mech,
 		})
 	}
@@ -280,6 +284,20 @@ func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue
 		values[len(values)-1].Stacktrace = &stacktrace{Frames: frames}
 	}
 	return values
+}
+
+// panicError carries a panic value that is not an error. It is sent with
+// the exception type "panic".
+type panicError struct{ value any }
+
+func (p panicError) Error() string { return fmt.Sprint(p.value) }
+
+// panicAsError is the error a recovered panic value is captured as.
+func panicAsError(value any) error {
+	if err, ok := value.(error); ok {
+		return err
+	}
+	return panicError{value}
 }
 
 // errorChain walks err and what it wraps, newest first, and returns at most

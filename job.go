@@ -79,6 +79,11 @@ func captureJobFailure(err error, stack callStack, key, series, env string) {
 // a fail ping carrying the error text. Both carry a duration metric and share
 // a series equal to the start timestamp. The function's result and error are
 // returned unchanged; panics are re-raised after the fail ping.
+//
+// When IngestKey is set, a failure is also sent as an error event bound to
+// the monitor and the run series, after the fail ping, and the job waits up
+// to 2 seconds for it to be sent. An error already captured during the run
+// is not sent again. See CaptureExceptions and WithCaptureExceptions.
 func Job(key string, fn func() (any, error), opts ...JobOption) (any, error) {
 	return RunJob(key, fn, opts...)
 }
@@ -129,6 +134,9 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 		defer func() {
 			if r := recover(); r != nil {
 				monitor.Ping(PingOptions{State: StateFail, Message: fmt.Sprint(r), Metrics: duration(), Series: series}) //nolint:errcheck
+				if cfg.captures() {
+					captureJobFailure(panicAsError(r), currentStack(), key, series, monitor.Env())
+				}
 				panic(r)
 			}
 		}()
