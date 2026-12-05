@@ -56,10 +56,14 @@ func (c jobConfig) captures() bool {
 var jobEventWait = 2 * time.Second
 
 // captureJobFailure sends err as an unhandled event bound to one run of the
-// monitor key, and waits up to jobEventWait for it to be sent.
-func captureJobFailure(err error, stack callStack, key, series, env string) {
+// monitor key, and waits up to jobEventWait for it to be sent. An error that
+// was captured while run was active is not sent again.
+func captureJobFailure(run *jobRun, err error, stack callStack, key, series, env string) {
 	var id string
 	defer recoverCapture(&id)
+	if wasCaptured(run, err) {
+		return
+	}
 	cfg := captureConfig{monitor: key, series: series, env: env}
 	id, done := captureExceptionTracked(err, stack, mechanism{Type: "cronitor.job", Handled: false}, cfg)
 	if done == nil {
@@ -125,9 +129,10 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	}
 
 	monitor.Ping(PingOptions{State: StateRun, Series: series}) //nolint:errcheck
+	var run *jobRun
 	if ingestConfigured() {
-		unbind := bindRun(&jobRun{monitor: key, series: series, env: monitor.Env()})
-		defer unbind()
+		run = &jobRun{monitor: key, series: series, env: monitor.Env()}
+		defer bindRun(run)()
 	}
 
 	var (
@@ -139,7 +144,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 			if r := recover(); r != nil {
 				monitor.Ping(PingOptions{State: StateFail, Message: fmt.Sprint(r), Metrics: duration(), Series: series}) //nolint:errcheck
 				if cfg.captures() {
-					captureJobFailure(panicAsError(r), currentStack(), key, series, monitor.Env())
+					captureJobFailure(run, panicAsError(r), currentStack(), key, series, monitor.Env())
 				}
 				panic(r)
 			}
@@ -150,7 +155,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	if err != nil {
 		monitor.Ping(PingOptions{State: StateFail, Message: errorText(err), Metrics: duration(), Series: series}) //nolint:errcheck
 		if cfg.captures() {
-			captureJobFailure(err, currentStack(), key, series, monitor.Env())
+			captureJobFailure(run, err, currentStack(), key, series, monitor.Env())
 		}
 		return out, err
 	}

@@ -2,6 +2,7 @@ package cronitor
 
 import (
 	"bytes"
+	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -14,7 +15,13 @@ type jobRun struct {
 	monitor string
 	series  string
 	env     string
+	// captured holds the values captured on this goroutine while the run was
+	// active, newest last, so the job does not send them a second time.
+	captured []any
 }
+
+// maxCapturedPerRun bounds jobRun.captured; the oldest entries go first.
+const maxCapturedPerRun = 100
 
 // Go has no goroutine-local storage, so running jobs are kept per goroutine
 // id. The id is only looked up while at least one job is running.
@@ -92,4 +99,76 @@ func currentRun() *jobRun {
 		return runs[len(runs)-1]
 	}
 	return nil
+}
+
+// markCaptured records that err was sent, in every job running on the calling
+// goroutine.
+func markCaptured(err error) {
+	key, ok := identity(capturedValue(err))
+	if !ok {
+		return
+	}
+	runs := currentRuns()
+	if len(runs) == 0 {
+		return
+	}
+	runsMu.Lock()
+	defer runsMu.Unlock()
+	for _, run := range runs {
+		if len(run.captured) >= maxCapturedPerRun {
+			run.captured = run.captured[1:]
+		}
+		run.captured = append(run.captured, key)
+	}
+}
+
+// wasCaptured reports whether err was sent while run was active.
+func wasCaptured(run *jobRun, err error) bool {
+	key, ok := identity(capturedValue(err))
+	if run == nil || !ok {
+		return false
+	}
+	runsMu.Lock()
+	defer runsMu.Unlock()
+	for _, seen := range run.captured {
+		if seen == key {
+			return true
+		}
+	}
+	return false
+}
+
+// capturedValue is the value that identifies a captured error: the panic
+// value for a panic, otherwise the error itself.
+func capturedValue(err error) any {
+	if p, ok := err.(panicError); ok {
+		return p.value
+	}
+	return err
+}
+
+// identity returns v when == on it can never panic: its dynamic type holds
+// no interface, map, slice or func, so two errors of that type compare
+// without looking inside other values. Pointers compare by address.
+func identity(v any) (any, bool) {
+	if v == nil || !safelyComparable(reflect.TypeOf(v)) {
+		return nil, false
+	}
+	return v, true
+}
+
+func safelyComparable(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface, reflect.Map, reflect.Slice, reflect.Func:
+		return false
+	case reflect.Array:
+		return safelyComparable(t.Elem())
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			if !safelyComparable(t.Field(i).Type) {
+				return false
+			}
+		}
+	}
+	return true
 }

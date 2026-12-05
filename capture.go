@@ -177,7 +177,11 @@ func captureExceptionTracked(err error, stack callStack, mech mechanism, cfg cap
 	}
 	ev := newEvent(cfg, LevelError)
 	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, stack.frames())}
-	return submitEvent(ev)
+	id, done := submitEvent(ev)
+	if id != "" {
+		markCaptured(err)
+	}
+	return id, done
 }
 
 func captureMessage(message string, cfg captureConfig) string {

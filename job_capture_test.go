@@ -3,6 +3,7 @@ package cronitor
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +194,61 @@ func TestCapturesInsideAJobAreBoundToItsRun(t *testing.T) {
 		if tags["cronitor.monitor"] != w.monitor || tags["cronitor.series"] != w.series || ev["environment"] != w.env {
 			t.Errorf("event %d: want %v %v %v, got %v %v", i, w.monitor, w.series, w.env, tags, ev["environment"])
 		}
+	}
+}
+
+type codeError struct{ code int }
+
+func (e codeError) Error() string { return "code " + strconv.Itoa(e.code) }
+
+func TestAnErrorIsSentOncePerRun(t *testing.T) {
+	sentinel := errors.New("sentinel")
+	cases := []struct {
+		name   string
+		run    func()
+		events int
+	}{
+		{"captured then returned", func() {
+			Job("k", func() (any, error) { CaptureException(sentinel); return nil, sentinel }) //nolint:errcheck
+		}, 1},
+		{"comparable value captured then returned", func() {
+			Job("k", func() (any, error) { CaptureException(codeError{7}); return nil, codeError{7} }) //nolint:errcheck
+		}, 1},
+		{"uncomparable value captured then returned", func() {
+			err := uncomparableError{parts: []string{"a"}}
+			Job("k", func() (any, error) { CaptureException(err); return nil, err }) //nolint:errcheck
+		}, 2},
+		{"explicit captures always send", func() {
+			CaptureException(sentinel)
+			CaptureException(sentinel)
+		}, 2},
+		{"captured in an earlier run", func() {
+			Job("k", func() (any, error) { CaptureException(sentinel); return nil, nil }) //nolint:errcheck
+			Job("k", func() (any, error) { return nil, sentinel })                        //nolint:errcheck
+		}, 2},
+		{"nested jobs", func() {
+			Job("outer", func() (any, error) { //nolint:errcheck
+				return Job("inner", func() (any, error) { return nil, sentinel })
+			})
+		}, 1},
+		{"nested panics", func() {
+			defer func() { recover() }()       //nolint:errcheck
+			Job("outer", func() (any, error) { //nolint:errcheck
+				return Job("inner", func() (any, error) { panic("kaboom") })
+			})
+		}, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := jobServer(t, 0)
+			c.run()
+			envelopes := srv.Envelopes(t)
+			if len(envelopes) != c.events {
+				t.Fatalf("want %d events, got %d", c.events, len(envelopes))
+			}
+			if tags := envelopes[0].Event["tags"].(map[string]any); strings.HasPrefix(c.name, "nested") && tags["cronitor.monitor"] != "inner" {
+				t.Errorf("the event should be bound to the inner job, got %v", tags)
+			}
+		})
 	}
 }
