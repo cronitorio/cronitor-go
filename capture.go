@@ -165,8 +165,15 @@ func recoverCapture(id *string) {
 }
 
 func captureException(err error, stack callStack, mech mechanism, cfg captureConfig) string {
+	id, _ := captureExceptionTracked(err, stack, mech, cfg)
+	return id
+}
+
+// captureExceptionTracked is captureException that also returns a channel
+// closed once the event was sent or dropped, or nil when nothing was queued.
+func captureExceptionTracked(err error, stack callStack, mech mechanism, cfg captureConfig) (string, <-chan struct{}) {
 	if err == nil {
-		return ""
+		return "", nil
 	}
 	ev := newEvent(cfg, LevelError)
 	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, stack.frames())}
@@ -176,14 +183,19 @@ func captureException(err error, stack callStack, mech mechanism, cfg captureCon
 func captureMessage(message string, cfg captureConfig) string {
 	ev := newEvent(cfg, LevelInfo)
 	ev.Message = &eventMessage{Formatted: truncate(message, maxValueLength)}
-	return submitEvent(ev)
+	id, _ := submitEvent(ev)
+	return id
 }
 
-func submitEvent(ev *event) string {
-	if ev.EventID == "" || !ingest.submit(ev) {
-		return ""
+func submitEvent(ev *event) (string, <-chan struct{}) {
+	if ev.EventID == "" {
+		return "", nil
 	}
-	return ev.EventID
+	done, ok := ingest.submitTracked(ev)
+	if !ok {
+		return "", nil
+	}
+	return ev.EventID, done
 }
 
 // newEvent builds the fields common to error and message events.

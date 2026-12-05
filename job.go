@@ -11,6 +11,7 @@ type jobConfig struct {
 	env        string
 	logOutput  bool
 	attributes map[string]any
+	capture    *bool
 }
 
 // JobOption customises Job, NewJob and RunJob.
@@ -28,11 +29,48 @@ func WithLogOutput(enabled bool) JobOption {
 	return func(c *jobConfig) { c.logOutput = enabled }
 }
 
+// WithCaptureExceptions controls whether a failure of this job is sent as an
+// error event. It overrides the package-level CaptureExceptions.
+func WithCaptureExceptions(enabled bool) JobOption {
+	return func(c *jobConfig) { c.capture = &enabled }
+}
+
 // WithAttributes queues monitor attributes (schedule, notify, ...) for the
 // job's monitor. They are sent to the Monitor API by SyncMonitors; see
 // https://cronitor.io/docs/monitor-api#attributes for the available fields.
 func WithAttributes(attributes map[string]any) JobOption {
 	return func(c *jobConfig) { c.attributes = attributes }
+}
+
+// captures reports whether a failure of the job is sent as an error event.
+func (c jobConfig) captures() bool {
+	enabled := CaptureExceptions
+	if c.capture != nil {
+		enabled = *c.capture
+	}
+	return enabled && ingestConfigured()
+}
+
+// jobEventWait is how long a failed job waits for its error event to be sent
+// before it returns, so the event is not lost when the process exits next.
+var jobEventWait = 2 * time.Second
+
+// captureJobFailure sends err as an unhandled event bound to one run of the
+// monitor key, and waits up to jobEventWait for it to be sent.
+func captureJobFailure(err error, stack callStack, key, series, env string) {
+	var id string
+	defer recoverCapture(&id)
+	cfg := captureConfig{monitor: key, series: series, env: env}
+	id, done := captureExceptionTracked(err, stack, mechanism{Type: "cronitor.job", Handled: false}, cfg)
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(jobEventWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 // Job runs fn as a monitored job. A run ping is sent before fn is called;
@@ -99,6 +137,9 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 
 	if err != nil {
 		monitor.Ping(PingOptions{State: StateFail, Message: errorText(err), Metrics: duration(), Series: series}) //nolint:errcheck
+		if cfg.captures() {
+			captureJobFailure(err, currentStack(), key, series, monitor.Env())
+		}
 		return out, err
 	}
 

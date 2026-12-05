@@ -300,6 +300,8 @@ type queuedEvent struct {
 	payload []byte
 	timeout time.Duration
 	logger  *log.Logger
+	// done is closed once the event was sent or dropped by the worker.
+	done chan struct{}
 }
 
 // ingestTransport sends events from one background goroutine, which runs only
@@ -354,26 +356,33 @@ func (t *ingestTransport) once(flag *bool) bool {
 
 // submit encodes ev and queues it. It reports whether the event was queued.
 func (t *ingestTransport) submit(ev *event) bool {
+	_, ok := t.submitTracked(ev)
+	return ok
+}
+
+// submitTracked is submit that also returns a channel closed once the worker
+// has sent or dropped the event.
+func (t *ingestTransport) submitTracked(ev *event) (<-chan struct{}, bool) {
 	logger := Logger
 	if !ingestConfigured() {
 		if t.once(&t.reportedMissingKey) {
 			logger.Print("No ingest key detected. Set cronitor.IngestKey to capture exceptions and messages.")
 		}
-		return false
+		return nil, false
 	}
 	creds, ok := ingestCredentialsFor(IngestKey, IngestURL)
 	if !ok {
 		if t.once(&t.reportedInvalidKey) {
 			logger.Print("Invalid cronitor.IngestKey or cronitor.IngestURL.")
 		}
-		return false
+		return nil, false
 	}
 	payload, err := eventBytes(ev)
 	if err != nil {
 		logger.Printf("could not encode an error event: %v", err)
-		return false
+		return nil, false
 	}
-	item := queuedEvent{creds: creds, eventID: ev.EventID, payload: payload, timeout: ingestTimeout(), logger: logger}
+	item := queuedEvent{creds: creds, eventID: ev.EventID, payload: payload, timeout: ingestTimeout(), logger: logger, done: make(chan struct{})}
 
 	t.mu.Lock()
 	select {
@@ -384,7 +393,7 @@ func (t *ingestTransport) submit(ev *event) bool {
 			go t.run()
 		}
 		t.mu.Unlock()
-		return true
+		return item.done, true
 	default:
 		t.dropped++
 		dropped := t.dropped
@@ -392,7 +401,7 @@ func (t *ingestTransport) submit(ev *event) bool {
 		if dropped == 1 || dropped%1000 == 0 {
 			logger.Printf("error event queue is full, %d event(s) dropped so far.", dropped)
 		}
-		return false
+		return nil, false
 	}
 }
 
@@ -429,6 +438,7 @@ func (t *ingestTransport) run() {
 		select {
 		case item := <-t.queue:
 			t.deliver(item)
+			close(item.done)
 			t.mu.Lock()
 			t.pending--
 			if t.pending == 0 {
