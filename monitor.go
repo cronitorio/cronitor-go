@@ -110,9 +110,6 @@ func (m *Monitor) Env() string {
 	return Environment
 }
 
-// pauseTimeout is the time allowed for a Pause request.
-const pauseTimeout = 5 * time.Second
-
 const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the Monitor with WithAPIKey."
 
 // Ping sends a telemetry event for this monitor. If no api key is configured
@@ -297,7 +294,6 @@ func (m *Monitor) Pause(hours int) error {
 		method: http.MethodGet,
 		url:    fmt.Sprintf("%s/pause/%d", monitorAPIURL(m.Key), hours),
 		apiKey: apiKey,
-		client: newClient(pauseTimeout, defaultMaxRetries, retryBackoff),
 	})
 	if err != nil {
 		return err

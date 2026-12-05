@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - Errors returned by `Ping` do not contain the API key: it is masked as `<api_key>` in the URL of the wrapped `*url.Error`.
 - With `IngestKey` set, a job run by `Job`, `NewJob` or `RunJob` that returns an error or panics sends an error event after the `fail` ping and waits up to 2 seconds for it before it returns or panics again. Turn it off with `CaptureExceptions = false` or `WithCaptureExceptions(false)`.
 - A nil `Logger` silences the package.
+- `Pause` and `Unpause` use `Timeout` (`CRONITOR_TIMEOUT`, default 10 seconds), like every other REST API call. In 1.x they used the 5 second ping timeout.
 
 ### Added
 
