@@ -143,7 +143,7 @@ func CaptureMessage(message string, opts ...CaptureOption) (id string) {
 func (m *Monitor) CaptureException(err error, opts ...CaptureOption) (id string) {
 	defer recoverCapture(&id)
 	cfg := newCaptureConfig(opts)
-	cfg.monitor, cfg.env = m.Key, m.Env()
+	cfg.monitor, cfg.env = m.Key, m.env
 	return captureException(err, currentStack(), mechanism{Type: "generic", Handled: true}, cfg)
 }
 
@@ -152,7 +152,7 @@ func (m *Monitor) CaptureException(err error, opts ...CaptureOption) (id string)
 func (m *Monitor) CaptureMessage(message string, opts ...CaptureOption) (id string) {
 	defer recoverCapture(&id)
 	cfg := newCaptureConfig(opts)
-	cfg.monitor, cfg.env = m.Key, m.Env()
+	cfg.monitor, cfg.env = m.Key, m.env
 	return captureMessage(message, cfg)
 }
 
@@ -198,7 +198,9 @@ func submitEvent(ev *event) (string, <-chan struct{}) {
 	return ev.EventID, done
 }
 
-// newEvent builds the fields common to error and message events.
+// newEvent builds the fields common to error and message events. An event
+// with no monitor, or with the monitor of the job running on this goroutine,
+// takes that job's series and environment unless the options set them.
 func newEvent(cfg captureConfig, defaultLevel Level) *event {
 	monitor, series := cfg.monitor, cfg.series
 	if monitor == "" {
@@ -208,6 +210,15 @@ func newEvent(cfg captureConfig, defaultLevel Level) *event {
 		series = cfg.tags[seriesTag]
 	}
 	env := cfg.env
+	if run := currentRun(); run != nil && (monitor == "" || monitor == run.monitor) {
+		monitor = run.monitor
+		if series == "" {
+			series = run.series
+		}
+		if env == "" {
+			env = run.env
+		}
+	}
 	if env == "" {
 		env = Environment
 	}

@@ -161,3 +161,37 @@ func TestPanickingJobSendsTheStackAtThePanicAndPanicsAgain(t *testing.T) {
 		}
 	}
 }
+
+func TestCapturesInsideAJobAreBoundToItsRun(t *testing.T) {
+	srv := jobServer(t, 0)
+	Environment = "production"
+
+	Job("import-orders", func() (any, error) { //nolint:errcheck
+		CaptureMessage("inside")
+		CaptureException(errors.New("inside"))
+		NewMonitor("import-orders").CaptureMessage("same monitor")
+		CaptureMessage("other monitor", WithMonitor("billing"))
+		return nil, nil
+	}, WithJobEnv("staging"))
+	CaptureMessage("after")
+
+	series := pingsFor(srv.Requests())[0].Query.Get("series")
+	want := []struct{ monitor, series, env any }{
+		{"import-orders", series, "staging"},
+		{"import-orders", series, "staging"},
+		{"import-orders", series, "staging"},
+		{"billing", nil, "production"},
+		{nil, nil, "production"},
+	}
+	envelopes := srv.Envelopes(t)
+	if len(envelopes) != len(want) {
+		t.Fatalf("want %d events, got %d", len(want), len(envelopes))
+	}
+	for i, w := range want {
+		ev := envelopes[i].Event
+		tags := ev["tags"].(map[string]any)
+		if tags["cronitor.monitor"] != w.monitor || tags["cronitor.series"] != w.series || ev["environment"] != w.env {
+			t.Errorf("event %d: want %v %v %v, got %v %v", i, w.monitor, w.series, w.env, tags, ev["environment"])
+		}
+	}
+}

@@ -125,6 +125,10 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	}
 
 	monitor.Ping(PingOptions{State: StateRun, Series: series}) //nolint:errcheck
+	if ingestConfigured() {
+		unbind := bindRun(&jobRun{monitor: key, series: series, env: monitor.Env()})
+		defer unbind()
+	}
 
 	var (
 		out T
