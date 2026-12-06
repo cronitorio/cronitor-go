@@ -2,4 +2,4 @@ package cronitor
 
 // Version is the version of this package, reported in the User-Agent header
 // and in the sentry_client of error events.
-const Version = "2.0.0"
+const Version = "2.0.1"
