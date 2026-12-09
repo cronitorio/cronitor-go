@@ -49,3 +49,28 @@ func TestPanicIsUnhandledWithRequest(t *testing.T) {
 		t.Errorf("user %v", ev["user"])
 	}
 }
+
+// The request URL keeps the port of the Host header, as net/http and the
+// other integrations send it.
+func TestRequestURLKeepsThePort(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	app := fiber.New()
+	app.Use(cronitorfiberv3.New())
+	app.Get("/orders/:id", func(c fiber.Ctx) error {
+		cronitor.CaptureMessage("slow order", cronitor.WithContext(c.Context()))
+		return nil
+	})
+	res, err := app.Test(httptest.NewRequest(http.MethodGet, "http://shop.example.com:8443/orders/7", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+
+	events := sink.Events(t)
+	if len(events) != 1 {
+		t.Fatalf("got %d events", len(events))
+	}
+	if req := events[0]["request"].(map[string]any); req["url"] != "http://shop.example.com:8443/orders/7" {
+		t.Errorf("request url %v", req["url"])
+	}
+}

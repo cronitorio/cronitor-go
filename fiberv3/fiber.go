@@ -47,7 +47,7 @@ func request(c fiber.Ctx) cronitor.Request {
 	}
 	return cronitor.Request{
 		Method:      strings.Clone(c.Method()),
-		URL:         strings.Clone(c.Scheme() + "://" + c.Hostname() + c.Path()),
+		URL:         strings.Clone(c.Scheme() + "://" + c.Host() + c.Path()),
 		QueryString: string(c.Request().URI().QueryString()),
 		Headers:     headers,
 		RemoteAddr:  strings.Clone(c.IP()),
