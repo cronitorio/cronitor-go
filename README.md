@@ -246,11 +246,25 @@ The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux
 | Echo v5 | `github.com/cronitorio/cronitor-go/echov5` | `e.Use(middleware.Recover(), cronitorechov5.New())` |
 | Fiber v2 | `github.com/cronitorio/cronitor-go/fiber` | `app.Use(recover.New(), cronitorfiber.New())` |
 | Fiber v3 | `github.com/cronitorio/cronitor-go/fiberv3` | `app.Use(recover.New(), cronitorfiberv3.New())` |
-| Laravel Go | `github.com/cronitorio/cronitor-go/laravel` | `web.Errors{Report: cronitorlaravel.Report}` |
+| Laravel Go | `github.com/cronitorio/cronitor-go/laravel` | `web.Errors{Report: cronitorlaravel.Report}` and `cronitorlaravel.Middleware{}`, see below |
 
 Each integration module is versioned on its own and requires the core release that has the APIs it uses, `v2.1.0` or later; `go get` of the module brings it in.
 
-With Fiber v2 the route is set only on panics. Laravel Go recovers handler panics itself and hands every server error to its `Report` hook: `cronitorlaravel.Report` sends a panic as an unhandled `fatal` event with its stack from where the handler panicked, and an error returned with `web.Fail` as a handled error, both with the request and the route. A panic in background work (`r.Background`) is sent with the stack Laravel Go kept from where it panicked. Wrap the app in `cronitor.Middleware` (`http.ListenAndServe(addr, cronitor.Middleware(app))`) so that the user, tags and breadcrumbs a handler sets stay with its request; without it they go to the global scope and reach every later event.
+With Fiber v2 the route is set only on panics. Laravel Go recovers handler panics itself and hands every server error to its `Report` hook: `cronitorlaravel.Report` sends a panic as an unhandled `fatal` event with its stack from where the handler panicked, and an error returned with `web.Fail` as a handled error, both with the request and the route. A panic in background work (`r.Background`) is sent with the stack Laravel Go kept from where it panicked.
+
+Laravel Go runs the handler of a route on a goroutine of its own, to hold it to a time limit. Add `cronitorlaravel.Middleware{}` to the web and API stacks: it makes the request's scope the current one in the handler and sets the route as its transaction, so that the user, tags and breadcrumbs a handler sets stay with its request and the events a handler sends itself have the request and the route. Without it they go to the global scope and reach every later event.
+
+```go
+app, err := laravel.New(laravel.Options{
+	Middleware: func(m *laravel.Middleware, _ *config.Config) {
+		m.Web.Append(cronitorlaravel.Middleware{})
+		m.API.Append(cronitorlaravel.Middleware{})
+	},
+	Errors: web.Errors{Report: cronitorlaravel.Report},
+})
+```
+
+The middleware makes a scope for the request when there is none. Wrap the app in `cronitor.Middleware` as well (`http.ListenAndServe(addr, cronitor.Middleware(app))`) to have the same scope in Laravel Go's global middleware, which runs before a route is matched.
 
 #### Logging
 
