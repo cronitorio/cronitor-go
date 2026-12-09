@@ -164,7 +164,7 @@ defer cronitor.Flush(2 * time.Second)
 
 #### Panics
 
-`cronitor.Recover` captures a panic as an unhandled `fatal` event whose stack starts where the panic happened, and stops it. `cronitor.RecoverAndRepanic` captures it, waits up to 2 seconds for the event to be sent, and panics again with the same value. Defer them directly: called from inside another deferred function they recover nothing. A panic that `RecoverAndRepanic` raises again is not sent a second time by an outer `Recover`, `RecoverAndRepanic` or integration, and `CaptureException` keeps the stack of its own call site even while a panic unwinds.
+`cronitor.Recover` captures a panic as an unhandled `fatal` event whose stack starts where the panic happened, and stops it. `cronitor.RecoverAndRepanic` captures it, waits up to `cronitor.PanicFlushTimeout` (2 seconds by default) for the event to be sent, and panics again with the same value. Defer them directly: called from inside another deferred function they recover nothing. A panic that `RecoverAndRepanic` raises again is not sent a second time by an outer `Recover`, `RecoverAndRepanic` or integration, and `CaptureException` keeps the stack of its own call site even while a panic unwinds.
 
 ```go
 func worker(ctx context.Context) {
@@ -225,6 +225,14 @@ http.ListenAndServe(":8080", cronitor.Middleware(mux))
 r := chi.NewRouter()
 r.Use(middleware.Recoverer, cronitor.Middleware)
 ```
+
+The middleware and the framework integrations wait for the event of a panic before they re-panic, up to `cronitor.PanicFlushTimeout`, 2 seconds by default. That wait is there for a panic that ends the process. A web server survives the panic of a request, and while Cronitor is slow or unreachable every panicking request would be held for the full 2 seconds. In a server, turn the wait off: the event is then sent in the background, like any other.
+
+```go
+cronitor.PanicFlushTimeout = 0 // do not hold a panicking request; or a shorter wait, such as 200 * time.Millisecond
+```
+
+The setting also applies to `cronitor.RecoverAndRepanic` and `cronitor.Go`, whose panic does end the process, so with the wait off call `cronitor.Flush` where you still want the event of a crash, or keep a wait and make it short.
 
 `http.TimeoutHandler` runs its handler on a goroutine of its own, so wrap the handler you give it: `http.TimeoutHandler(cronitor.Middleware(h), time.Second, "timeout")`. With `cronitor.Middleware` around the server as well, both share one scope and a panic is still sent once. A handler under `http.TimeoutHandler` that is not wrapped this way is outside the request: what it sets goes to the global scope.
 
@@ -527,6 +535,7 @@ cronitor.Release = "2.4.1"
 | `cronitor.IngestTimeout`      | `CRONITOR_INGEST_TIMEOUT` | `5s` (every ping and error event) |
 | `cronitor.Release`            | `CRONITOR_RELEASE`        |                                  |
 | `cronitor.CaptureExceptions`  |                           | `true`                           |
+| `cronitor.PanicFlushTimeout`  |                           | `2s`                             |
 | `cronitor.SendDefaultPII`     |                           | `false`                          |
 | `cronitor.MaxBreadcrumbs`     |                           | `100`                            |
 | `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
@@ -538,6 +547,7 @@ cronitor.Release = "2.4.1"
 - `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
 - `cronitor.Release`: sent as the release of captured events.
 - `cronitor.CaptureExceptions`: whether `cronitor.Job` sends an error event when the job fails.
+- `cronitor.PanicFlushTimeout`: how long a panic that is raised again (`RecoverAndRepanic`, `Go`, `Middleware`, the framework integrations) waits for its event. `0` turns the wait off. See [Web frameworks](#web-frameworks).
 - `cronitor.SendDefaultPII`: whether events carry cookies and client addresses. See [Personal data](#personal-data).
 - `cronitor.MaxBreadcrumbs`: how many breadcrumbs each scope keeps.
 - `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).

@@ -98,7 +98,8 @@ func (h *httpRequestRef) transaction(current *binding) string {
 // is the CurrentScope of the goroutine serving the request, until h
 // returns. A panic is sent as an unhandled fatal event with the request, and
 // then re-panics so the server or an outer recovery middleware still
-// handles it.
+// handles it. The request is held up to PanicFlushTimeout while the event is
+// sent; a server can set that to 0.
 //
 // A handler that runs h on a goroutine of its own, as http.TimeoutHandler
 // does, takes that goroutine out of the scope. Wrap what it runs:

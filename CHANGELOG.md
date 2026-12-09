@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 - `WithStackTrace` gives a panic reported after it was recovered the stack its framework kept.
 - Integration modules for gin, Echo v4 and v5, Fiber v2 and v3, Laravel Go, logrus and zap; `NewSlogHandler` for `log/slog`.
 - `SendDefaultPII` (default `false`) and `MaxBreadcrumbs` (default 100).
+- `PanicFlushTimeout` (default 2 seconds, `DefaultPanicFlushTimeout`) sets how long a panic that is raised again waits for its event. Web servers can set it to `0` so that a panicking request is not held while Cronitor is slow.
 - `cronitortest.NewServer` receives events in tests.
 
 ### Changed
