@@ -266,7 +266,7 @@ By default events carry no personal data that the SDK collects on its own: no co
 
 #### Errors inside `cronitor.Job`
 
-When the function given to `cronitor.Job`, `cronitor.RunJob` or `cronitor.NewJob` returns an error or panics, the `fail` ping is sent first, then one unhandled error event bound to the same monitor and run series. For a returned error the event has the stack where the job was called; for a panic, the stack at the panic, with level `fatal`. The job waits up to 2 seconds for the event to be sent, then returns your error unchanged or panics again with the same value. Without an ingest key nothing changes.
+When the function given to `cronitor.Job`, `cronitor.RunJob` or `cronitor.NewJob` returns an error or panics, the `fail` ping is sent first, then one unhandled error event bound to the same monitor and run series. For a returned error the event has the stack where the job was called; for a panic, the stack at the panic, with level `fatal`. The job waits up to 2 seconds for the event to be sent, then returns your error unchanged or panics again with the same value. A panic the job sent is not sent a second time, or waited for again, by a `cronitor.RecoverAndRepanic`, `cronitor.Middleware`, integration or `cronitor.Go` around the job. Without an ingest key nothing changes.
 
 Auto-capture is on by default. Turn it off for every job or for one job:
 

@@ -18,7 +18,7 @@ All notable changes to this project will be documented in this file.
 
 - An error with a `StackTrace()` or `Callers()` method returning program counters is sent with that stack, which changes the grouping of such errors.
 - Request headers and cookies are dropped from an event over 900 KB before its frames are cut.
-- A panicking `Job` sends its event with level `fatal`.
+- A panicking `Job` sends its event with level `fatal`. The panic it raises again is not sent a second time by a `RecoverAndRepanic`, `Middleware`, integration or `Go` around the job.
 
 ## 2.0.1
 

@@ -3,6 +3,7 @@ package cronitor
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -279,5 +280,62 @@ func TestCurrentJobGivesTheRunToPassToOtherGoroutines(t *testing.T) {
 	})
 	if key != "k" || series != pingsFor(srv.Requests())[0].Query.Get("series") {
 		t.Errorf("want the job's key and run series, got %q %q", key, series)
+	}
+}
+
+// A job that panics inside a layer that reports panics itself sends one
+// event, the job's, and the outer layer does not wait a second time.
+func TestPanickingJobUnderARecoverLayerIsSentOnce(t *testing.T) {
+	layers := map[string]func(fn func()){
+		"RecoverAndRepanic": func(fn func()) {
+			defer RecoverAndRepanic()
+			fn()
+		},
+		"Middleware": func(fn func()) {
+			h := Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fn() }))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/cron/nightly", nil))
+		},
+		"RecoverAndRepanic around an outer Job": func(fn func()) {
+			defer RecoverAndRepanic()
+			Job("outer", func() (any, error) { fn(); return nil, nil }) //nolint:errcheck
+		},
+		"Go": func(fn func()) {
+			scope := NewScope()
+			RunWithScope(scope, func() { (&binding{scope: scope, fn: fn}).call() })
+		},
+	}
+	for name, layer := range layers {
+		t.Run(name, func(t *testing.T) {
+			srv := jobServer(t, 0)
+			func() {
+				defer func() {
+					if r := recover(); r != "boom in job" {
+						t.Errorf("the panic should reach the caller unchanged, got %v", r)
+					}
+				}()
+				layer(func() { Job("nightly", func() (any, error) { panic("boom in job") }) }) //nolint:errcheck
+			}()
+
+			ev := onlyEvent(t, srv)
+			values := sentExceptions(t, ev)
+			if m := values[0]["mechanism"].(map[string]any); m["type"] != "cronitor.job" || ev["tags"].(map[string]any)["cronitor.monitor"] != "nightly" {
+				t.Errorf("the one event should be the job's, got mechanism %v tags %v", m, ev["tags"])
+			}
+		})
+	}
+}
+
+// With capture turned off for the job, or when the job did not send the
+// panic, the outer layer still reports it.
+func TestPanickingJobThatSentNothingIsReportedByTheOuterLayer(t *testing.T) {
+	srv := jobServer(t, 0)
+	func() {
+		defer func() { _ = recover() }()
+		defer RecoverAndRepanic()
+		Job("nightly", func() (any, error) { panic("boom in job") }, WithCaptureExceptions(false)) //nolint:errcheck
+	}()
+	values := sentExceptions(t, onlyEvent(t, srv))
+	if m := values[0]["mechanism"].(map[string]any); m["type"] != "panic" {
+		t.Errorf("mechanism %v, want the outer layer's", m)
 	}
 }
