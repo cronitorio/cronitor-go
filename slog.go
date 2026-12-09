@@ -3,6 +3,7 @@ package cronitor
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 )
 
@@ -119,10 +120,16 @@ func flattenAttr(data map[string]any, prefix string, attr slog.Attr, err *error)
 	}
 	value := attr.Value.Any()
 	if e, ok := value.(error); ok {
-		if *err == nil {
-			*err = e
+		if rv := reflect.ValueOf(e); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			// A nil pointer in the interface: log/slog prints it as
+			// "<nil>", and it is no error to report.
+			value = "<nil>"
+		} else {
+			if *err == nil {
+				*err = e
+			}
+			value = errorText(e)
 		}
-		value = errorText(e)
 	}
 	data[key] = value
 }
