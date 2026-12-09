@@ -236,7 +236,7 @@ The setting also applies to `cronitor.RecoverAndRepanic` and `cronitor.Go`, whos
 
 `http.TimeoutHandler` runs its handler on a goroutine of its own, so wrap the handler you give it: `http.TimeoutHandler(cronitor.Middleware(h), time.Second, "timeout")`. With `cronitor.Middleware` around the server as well, both share one scope and a panic is still sent once. A handler under `http.TimeoutHandler` that is not wrapped this way is outside the request: what it sets goes to the global scope.
 
-The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux` and chi), on the request `cronitor.Middleware` received. A middleware that passes a copy of the request on, such as chi's `middleware.RequestID`, hides the pattern from it, so register `cronitor.Middleware` after those. Other frameworks have their own module, so the core module depends on none of them:
+The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux` and by chi v5.2.3 and later; with an older chi the event has no transaction), on the request `cronitor.Middleware` received. A middleware that passes a copy of the request on, such as chi's `middleware.RequestID`, hides the pattern from it, so register `cronitor.Middleware` after those. Other frameworks have their own module, so the core module depends on none of them:
 
 | Framework | Module | Setup |
 |-----------|--------|-------|
