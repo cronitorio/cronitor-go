@@ -38,6 +38,18 @@ func findStdlibDir() string {
 	return dir + "/"
 }
 
+// ownDir is the directory of this package's source files, as the compiler
+// recorded it.
+var ownDir = findOwnDir()
+
+func findOwnDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if dir := path.Dir(file); ok && dir != "." && dir != "/" {
+		return dir
+	}
+	return ""
+}
+
 func findMainModule() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		return info.Main.Path
@@ -113,9 +125,17 @@ func raisedAgain(all []runtime.Frame) bool {
 	return false
 }
 
+// isOwnFrame reports whether fr is a function of this SDK or of one of its
+// integration modules. A closure of a function that the compiler inlined
+// into the application, such as the handler Middleware returns, is named
+// after the application's function ("main.main.Middleware.func1"), so the
+// frames of this package are also known by the directory of their file.
 func isOwnFrame(fr runtime.Frame) bool {
+	if strings.HasSuffix(fr.File, "_test.go") {
+		return false
+	}
 	pkg, _ := splitFunction(fr.Function)
-	return isOwnPackage(pkg) && !strings.HasSuffix(fr.File, "_test.go")
+	return isOwnPackage(pkg) || (ownDir != "" && path.Dir(fr.File) == ownDir)
 }
 
 // toFrames converts functions, newest first, to frames oldest first, without

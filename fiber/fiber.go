@@ -16,22 +16,29 @@ import (
 // transaction, and re-panics, so register New after the recover middleware:
 //
 //	app.Use(recover.New(), cronitorfiber.New())
-func New() fiber.Handler {
-	return func(c *fiber.Ctx) (err error) {
-		scope := cronitor.NewScope()
-		c.SetUserContext(cronitor.ContextWithScope(c.UserContext(), scope))
-		scope.SetRequest(request(c))
-		cronitor.RunWithScope(scope, func() {
-			defer func() {
-				if r := recover(); r != nil {
-					scope.SetTransaction(strings.Clone(c.Method() + " " + c.Route().Path))
-					panic(r)
-				}
-			}()
-			err = c.Next()
-		})
-		return err
-	}
+func New() fiber.Handler { return handle }
+
+// handle is a function of this package, not a closure made in New: New is
+// inlined into the application, and a closure would be compiled as one of
+// the application's own functions and show up in its stack traces.
+func handle(c *fiber.Ctx) (err error) {
+	scope := cronitor.NewScope()
+	c.SetUserContext(cronitor.ContextWithScope(c.UserContext(), scope))
+	scope.SetRequest(request(c))
+	cronitor.RunWithScope(scope, func() {
+		returned := false
+		// Fiber knows the route once the handler ran. This runs while a
+		// panic unwinds and does not recover it, so the panic keeps the
+		// stack of where it was raised.
+		defer func() {
+			if !returned {
+				scope.SetTransaction(strings.Clone(c.Method() + " " + c.Route().Path))
+			}
+		}()
+		err = c.Next()
+		returned = true
+	})
+	return err
 }
 
 // request copies what Fiber exposes of the request; its strings are only

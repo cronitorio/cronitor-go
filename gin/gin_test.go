@@ -3,6 +3,9 @@ package cronitorgin_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -43,5 +46,31 @@ func TestPanicIsUnhandledWithRequest(t *testing.T) {
 	}
 	if ev["user"].(map[string]any)["id"] != "u_1" {
 		t.Errorf("user %v", ev["user"])
+	}
+	frames := exc["stacktrace"].(map[string]any)["frames"].([]any)
+	for _, f := range frames {
+		if fr := f.(map[string]any); strings.HasSuffix(fr["abs_path"].(string), "/gin/gin.go") {
+			t.Errorf("the stack has a frame of the integration itself: %v", fr["function"])
+		}
+	}
+	if top := frames[len(frames)-1].(map[string]any); !strings.HasPrefix(top["function"].(string), "TestPanicIsUnhandledWithRequest.") {
+		t.Errorf("the newest frame is %v, want the handler that panicked", top["function"])
+	}
+}
+
+func funcName(fn any) string {
+	return runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
+}
+
+// New is inlined into the application that calls it. A closure made there
+// is compiled as a function of the application, so its frame is not known
+// as the SDK's and stays in stack traces. The handler has to be a function
+// of this package wherever New is called from.
+func TestHandlerIsAFunctionOfThisPackage(t *testing.T) {
+	names := []string{funcName(cronitorgin.New())}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "github.com/cronitorio/cronitor-go/gin.") {
+			t.Errorf("the handler is %s, not a function of this package", name)
+		}
 	}
 }

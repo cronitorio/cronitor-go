@@ -2,7 +2,9 @@ package cronitor
 
 import (
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -131,5 +133,29 @@ func TestSourceContextIsCappedAndOptional(t *testing.T) {
 	}
 	if _, line, _ := cache.context(path, 99); line != "" {
 		t.Error("a line past the end of the file gives no source context")
+	}
+}
+
+// A closure of an SDK function that the compiler inlined into the
+// application, such as the handler Middleware returns, is named after the
+// application's function. It is still a frame of the SDK.
+func TestClosuresInlinedIntoTheApplicationAreOwnFrames(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	dir := path.Dir(file)
+	inlined := runtime.Frame{Function: "main.main.Middleware.func22", File: dir + "/http.go", Line: 100}
+	handler := runtime.Frame{Function: "main.explode", File: "/srv/app/main.go", Line: 7}
+	ownTest := runtime.Frame{Function: "main.TestExplode", File: dir + "/http_test.go", Line: 9}
+	if !isOwnFrame(inlined) || isOwnFrame(handler) || isOwnFrame(ownTest) {
+		t.Errorf("own frames: inlined closure %v, application %v, test file %v; want true, false, false",
+			isOwnFrame(inlined), isOwnFrame(handler), isOwnFrame(ownTest))
+	}
+	frames := toFrames([]runtime.Frame{handler, inlined, {Function: "net/http.HandlerFunc.ServeHTTP", File: "/go/src/net/http/server.go", Line: 1}})
+	if len(frames) != 2 || frames[1].Function != "explode" {
+		t.Errorf("frames sent: %+v", frames)
+	}
+	// A panic the inlined closure raised again is not where the panic started.
+	all := []runtime.Frame{{Function: "runtime.gopanic"}, inlined, {Function: "runtime.gopanic"}, handler}
+	if site := panicSite(all); site != 3 {
+		t.Errorf("panic site is frame %d, want the application's", site)
 	}
 }
