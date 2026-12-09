@@ -154,7 +154,7 @@ monitor.CaptureMessage("Import finished with warnings", cronitor.WithLevel(croni
 
 `CaptureException` and `CaptureMessage` return the event id, or `""` if nothing was queued (for example when `cronitor.IngestKey` is not set, or the error is `nil`). The default level is `error` for errors and `info` for messages; the levels are `LevelFatal`, `LevelError`, `LevelWarning`, `LevelInfo` and `LevelDebug`. `WithSeries` binds the event to one run of its monitor.
 
-An error event holds the errors it wraps (`errors.Unwrap` and `errors.Join`, at most 10, oldest cause first), the hostname, release and environment. Go errors carry no stack trace, so the event has the stack of the goroutine that called `CaptureException`, with five lines of source context where the source file can be read. Local variables are never sent. `WithFingerprint` takes one or more strings for custom grouping; leave it out to use Cronitor's default grouping. Fields are capped (for example 4000 characters for messages and strings in `WithExtra`, 50 tags), and an event over 900 KB loses its source context, then its extra data, then all but the last 20 frames.
+An error event holds the errors it wraps (`errors.Unwrap` and `errors.Join`, at most 10, oldest cause first), the hostname, release, environment and the `os`, `runtime` and `device` contexts. An error that recorded a stack where it was created, through a `StackTrace()` or `Callers()` method returning program counters (as errors from `github.com/pkg/errors` and `github.com/go-errors/errors` do), is sent with that stack. Otherwise the outermost error gets the stack of the goroutine that called `CaptureException`. Frames have five lines of source context where the source file can be read. Local variables are never sent. `WithFingerprint` takes one or more strings for custom grouping; leave it out to use Cronitor's default grouping. Fields are capped (for example 4000 characters for messages and strings in `WithExtra`, 50 tags), and an event over 900 KB loses its breadcrumbs, then its source context, then its extra data and custom contexts, then all but the last 20 frames.
 
 Up to 1000 events wait in the queue; more are dropped and counted. Go has no hook that runs when a program exits, so call `cronitor.Flush` before `main` returns, or at the end of a serverless handler. It waits up to the timeout you give and reports whether every queued event was sent:
 
@@ -162,9 +162,94 @@ Up to 1000 events wait in the queue; more are dropped and counted. Go has no hoo
 defer cronitor.Flush(2 * time.Second)
 ```
 
+#### Panics
+
+`cronitor.Recover` captures a panic as an unhandled `fatal` event whose stack starts where the panic happened, and stops it. `cronitor.RecoverAndRepanic` captures it, waits up to 2 seconds for the event to be sent, and panics again with the same value. Defer them directly: called from inside another deferred function they recover nothing.
+
+```go
+func worker(ctx context.Context) {
+    defer cronitor.RecoverWithContext(ctx) // the program keeps running
+    process()
+}
+
+func main() {
+    defer cronitor.Flush(2 * time.Second)
+    defer cronitor.RecoverAndRepanic() // the program still crashes, after the event is sent
+    run()
+}
+
+// a goroutine that shares the request scope and reports its panic before crashing
+cronitor.Go(func() { sendReceipt(order) })
+```
+
+`cronitor.CapturePanic(value)` sends a value that a framework already recovered for you, with the same stack when it is called while the panic unwinds. `http.ErrAbortHandler` is never sent.
+
+#### Users, tags, contexts and breadcrumbs
+
+Every event merges the global scope, the scope of the request being served (see [Web frameworks](#web-frameworks)), the scope passed with `cronitor.WithContext(ctx)`, and then the options of the capture:
+
+```go
+cronitor.SetUser(cronitor.User{ID: "u_42", Email: "ada@example.com"})
+cronitor.SetTag("tenant", "acme")
+cronitor.SetContext("order", map[string]any{"id": 17, "total": 42.5})
+cronitor.AddBreadcrumb(cronitor.Breadcrumb{Category: "payment", Message: "card authorised"})
+
+cronitor.CaptureException(err, cronitor.WithUser(cronitor.User{ID: "u_7"}), cronitor.WithContext(ctx))
+```
+
+Inside a request these change the request's scope, so one request's user never reaches another's events. Outside one they change the global scope. Each scope keeps the last 100 breadcrumbs (`cronitor.MaxBreadcrumbs`). The request's scope is also on its context: `cronitor.ScopeFromContext(r.Context())` gives it to code on other goroutines, and `cronitor.NewScope` with `cronitor.ContextWithScope` makes your own.
+
+#### Web frameworks
+
+`cronitor.Middleware` gives each request its own scope with the request (URL, method, query string and headers) and the route as the transaction, such as `GET /orders/{id}`, shown as the culprit of the event. A panic is sent as an unhandled `fatal` event and then re-panics, so your recovery middleware still answers. Register the middleware inside it.
+
+```go
+mux := http.NewServeMux()
+http.ListenAndServe(":8080", cronitor.Middleware(mux))
+
+r := chi.NewRouter()
+r.Use(middleware.Recoverer, cronitor.Middleware)
+```
+
+The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux` and chi). Other frameworks have their own module, so the core module depends on none of them:
+
+| Framework | Module | Setup |
+|-----------|--------|-------|
+| net/http, chi | core | `cronitor.Middleware(handler)` |
+| gin | `github.com/cronitorio/cronitor-go/gin` | `r.Use(gin.Recovery(), cronitorgin.New())` |
+| Echo v4 | `github.com/cronitorio/cronitor-go/echo` | `e.Use(middleware.Recover(), cronitorecho.New())` |
+| Echo v5 | `github.com/cronitorio/cronitor-go/echov5` | `e.Use(middleware.Recover(), cronitorechov5.New())` |
+| Fiber v2 | `github.com/cronitorio/cronitor-go/fiber` | `app.Use(recover.New(), cronitorfiber.New())` |
+| Fiber v3 | `github.com/cronitorio/cronitor-go/fiberv3` | `app.Use(recover.New(), cronitorfiberv3.New())` |
+| Laravel Go | `github.com/cronitorio/cronitor-go/laravel` | `web.Errors{Report: cronitorlaravel.Report}` |
+
+With Fiber v2 the route is set only on panics. Laravel Go recovers handler panics itself and hands every server error to its `Report` hook: `cronitorlaravel.Report` sends a panic as an unhandled `fatal` event with its stack from where the handler panicked, and an error returned with `web.Fail` as a handled error, both with the request and the route. Wrap the app in `cronitor.Middleware` to carry a user or breadcrumbs. Laravel Go runs handlers on their own goroutine, so set them with `cronitor.ScopeFromContext(r)` rather than the package-level functions.
+
+#### Logging
+
+`cronitor.NewSlogHandler` records `log/slog` records as breadcrumbs of the scope on the record's context, or of the current scope, and passes them on to your handler. Sending records as events is opt-in:
+
+```go
+logger := slog.New(cronitor.NewSlogHandler(slog.NewJSONHandler(os.Stderr, nil), &cronitor.SlogOptions{
+    BreadcrumbLevel: slog.LevelInfo, // the default
+    EventLevel:      slog.LevelError, // leave nil to send no events
+}))
+logger.ErrorContext(ctx, "charge failed", "err", err) // an exception event for err, with the attributes as extra
+```
+
+A record with an `error` attribute becomes an exception event; others become message events. The line that becomes an event is a breadcrumb of later events, not of its own. For logrus and zap, use `github.com/cronitorio/cronitor-go/logrus` (`logrus.AddHook(cronitorlogrus.NewHook(cronitorlogrus.Options{}))`) and `github.com/cronitorio/cronitor-go/zap` (`zap.New(zapcore.NewTee(core, cronitorzap.NewCore(cronitorzap.Options{})))`), which take the same two levels.
+
+#### Personal data
+
+By default events carry no personal data that the SDK collects on its own: no cookies, no client address and no forwarding headers such as `X-Forwarded-For`. Set `cronitor.SendDefaultPII = true` to send them; the client address then also becomes the user's address when you set none. Data you set yourself, such as `cronitor.SetUser`, is always sent. Values of headers, cookies and query parameters whose names look like credentials (`Authorization`, `token`, `session`, `api_key` and similar) are replaced with `[Filtered]` either way, and request bodies are never sent.
+
+#### Testing
+
+`cronitortest.NewServer(t)` points the package at a local endpoint for the length of a test, and `Events(t)` returns the events your code sent.
+
 #### Errors inside `cronitor.Job`
 
-When the function given to `cronitor.Job`, `cronitor.RunJob` or `cronitor.NewJob` returns an error or panics, the `fail` ping is sent first, then one unhandled error event bound to the same monitor and run series. For a returned error the event has the stack where the job was called; for a panic, the stack at the panic. The job waits up to 2 seconds for the event to be sent, then returns your error unchanged or panics again with the same value. Without an ingest key nothing changes.
+When the function given to `cronitor.Job`, `cronitor.RunJob` or `cronitor.NewJob` returns an error or panics, the `fail` ping is sent first, then one unhandled error event bound to the same monitor and run series. For a returned error the event has the stack where the job was called; for a panic, the stack at the panic, with level `fatal`. The job waits up to 2 seconds for the event to be sent, then returns your error unchanged or panics again with the same value. Without an ingest key nothing changes.
 
 Auto-capture is on by default. Turn it off for every job or for one job:
 
@@ -425,6 +510,8 @@ cronitor.Release = "2.4.1"
 | `cronitor.IngestTimeout`      | `CRONITOR_INGEST_TIMEOUT` | `5s` (every ping and error event) |
 | `cronitor.Release`            | `CRONITOR_RELEASE`        |                                  |
 | `cronitor.CaptureExceptions`  |                           | `true`                           |
+| `cronitor.SendDefaultPII`     |                           | `false`                          |
+| `cronitor.MaxBreadcrumbs`     |                           | `100`                            |
 | `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
 | `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
 
@@ -434,6 +521,8 @@ cronitor.Release = "2.4.1"
 - `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
 - `cronitor.Release`: sent as the release of captured events.
 - `cronitor.CaptureExceptions`: whether `cronitor.Job` sends an error event when the job fails.
+- `cronitor.SendDefaultPII`: whether events carry cookies and client addresses. See [Personal data](#personal-data).
+- `cronitor.MaxBreadcrumbs`: how many breadcrumbs each scope keeps.
 - `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.

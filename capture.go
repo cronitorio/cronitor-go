@@ -1,6 +1,7 @@
 package cronitor
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -72,6 +73,9 @@ type captureConfig struct {
 	extra          map[string]any
 	fingerprint    []string
 	hasFingerprint bool
+	user           *User
+	ctx            context.Context
+	scope          *Scope
 }
 
 // CaptureOption customises CaptureException and CaptureMessage.
@@ -110,6 +114,24 @@ func WithExtra(extra map[string]any) CaptureOption {
 // default grouping. At most 32 parts of 1024 characters are sent.
 func WithFingerprint(parts ...string) CaptureOption {
 	return func(c *captureConfig) { c.fingerprint, c.hasFingerprint = parts, true }
+}
+
+// WithUser sets the user of the event, in place of the user of its scope.
+func WithUser(user User) CaptureOption {
+	return func(c *captureConfig) { c.user = &user }
+}
+
+// WithContext merges the scope ctx carries (see ScopeFromContext) into the
+// event. Inside Middleware or a framework integration, pass the request's
+// context to capture from a goroutine other than the one serving it.
+func WithContext(ctx context.Context) CaptureOption {
+	return func(c *captureConfig) { c.ctx = ctx }
+}
+
+// withScope merges s into the event, as WithContext merges the scope of a
+// context.
+func withScope(s *Scope) CaptureOption {
+	return func(c *captureConfig) { c.scope = s }
 }
 
 func newCaptureConfig(opts []CaptureOption) captureConfig {
@@ -227,19 +249,35 @@ func newEvent(cfg captureConfig, defaultLevel Level) *event {
 		env = Environment
 	}
 
-	tags := make(map[string]string, len(cfg.tags)+2)
+	scopes := []*Scope{globalScope, boundScope()}
+	if cfg.ctx != nil {
+		scopes = append(scopes, ScopeFromContext(cfg.ctx))
+	}
+	scopes = append(scopes, cfg.scope)
+	snap := snapshot(scopes)
+
+	tags := make(map[string]string, len(cfg.tags)+len(snap.tags)+2)
 	if monitor != "" {
 		tags[monitorTag] = truncate(monitor, maxTagValueLength)
 	}
 	if series != "" {
 		tags[seriesTag] = truncate(series, maxTagValueLength)
 	}
-	for _, key := range sortedKeys(cfg.tags) {
-		short := truncate(key, maxTagKeyLength)
-		if _, taken := tags[short]; taken || short == "" || len(tags) >= maxTags {
-			continue
+	addTags := func(from map[string]string) {
+		for _, key := range sortedKeys(from) {
+			short := truncate(key, maxTagKeyLength)
+			if _, taken := tags[short]; taken || short == "" || len(tags) >= maxTags {
+				continue
+			}
+			tags[short] = truncate(from[key], maxTagValueLength)
 		}
-		tags[short] = truncate(cfg.tags[key], maxTagValueLength)
+	}
+	addTags(cfg.tags)
+	addTags(snap.tags)
+
+	user := snap.user
+	if cfg.user != nil {
+		user = *cfg.user
 	}
 
 	host, _ := os.Hostname()
@@ -254,6 +292,13 @@ func newEvent(cfg captureConfig, defaultLevel Level) *event {
 		SDK:         currentSDK(),
 		Release:     truncate(Release, maxFieldLength),
 		Environment: truncate(env, maxFieldLength),
+		Transaction: truncate(snap.transaction, maxFieldLength),
+		Contexts:    eventContexts(snap.contexts),
+		Request:     newRequestPayload(snap.request),
+		User:        newUserPayload(user, snap.request),
+	}
+	if len(snap.breadcrumbs) > 0 {
+		ev.Breadcrumbs = &breadcrumbList{Values: snap.breadcrumbs}
 	}
 	if cfg.hasFingerprint {
 		parts := cfg.fingerprint
@@ -277,8 +322,9 @@ func sortedKeys(m map[string]string) []string {
 }
 
 // exceptionValues lists err and the errors it wraps, oldest cause first and
-// err last. Go errors carry no stack, so only err gets one: frames, the stack
-// of the capture call site.
+// err last. An error that recorded its own stack (see errorStack) is sent
+// with it. err gets frames, the stack of the capture call site, when it has
+// none of its own.
 func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue {
 	chain := errorChain(err)
 	mech.Type = truncate(mech.Type, maxMechanismLength)
@@ -288,15 +334,19 @@ func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue
 		if _, ok := chain[i].(panicError); ok {
 			typ, module = "panic", ""
 		}
-		values = append(values, exceptionValue{
+		value := exceptionValue{
 			Type:      truncate(typ, maxTypeLength),
 			Value:     truncate(errorText(chain[i]), maxValueLength),
 			Module:    module,
 			Mechanism: mech,
-		})
+		}
+		if own := errorStack(chain[i]).frames(); len(own) > 0 {
+			value.Stacktrace = &stacktrace{Frames: own}
+		}
+		values = append(values, value)
 	}
-	if len(frames) > 0 {
-		values[len(values)-1].Stacktrace = &stacktrace{Frames: frames}
+	if last := &values[len(values)-1]; len(frames) > 0 && last.Stacktrace == nil {
+		last.Stacktrace = &stacktrace{Frames: frames}
 	}
 	return values
 }

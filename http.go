@@ -1,0 +1,209 @@
+package cronitor
+
+import (
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// SendDefaultPII controls whether events carry personal data that the SDK
+// collects on its own: request cookies, the client address and the
+// forwarding headers that hold it. Data you set yourself, such as SetUser,
+// is always sent. Credentials in headers, cookies and query strings are
+// filtered either way.
+var SendDefaultPII = false
+
+const filtered = "[Filtered]"
+
+// Request is the HTTP request an event happened in.
+type Request struct {
+	Method string
+	// URL is the scheme, host and path, without the query string.
+	URL         string
+	QueryString string
+	Headers     http.Header
+	// RemoteAddr is the client address, sent only when SendDefaultPII is
+	// true.
+	RemoteAddr string
+}
+
+// RequestFromHTTP describes r as a Request.
+func RequestFromHTTP(r *http.Request) Request {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" && r.URL != nil {
+		host = r.URL.Host
+	}
+	req := Request{Method: r.Method, Headers: r.Header.Clone(), RemoteAddr: r.RemoteAddr}
+	if host != "" {
+		if req.Headers == nil {
+			req.Headers = http.Header{}
+		}
+		req.Headers.Set("Host", host)
+	}
+	if r.URL != nil {
+		req.URL = scheme + "://" + host + r.URL.EscapedPath()
+		req.QueryString = r.URL.RawQuery
+	}
+	return req
+}
+
+// httpRequestRef is the request a router records its route pattern on.
+type httpRequestRef struct{ r *http.Request }
+
+// transaction is "METHOD pattern" when the router recorded a pattern.
+func (h *httpRequestRef) transaction() string {
+	pattern := requestPattern(h.r)
+	if pattern == "" {
+		return ""
+	}
+	if strings.Contains(pattern, " ") {
+		return pattern
+	}
+	return h.r.Method + " " + pattern
+}
+
+// Middleware wraps h so that every request has its own scope: the request,
+// the route as the transaction, and the user and breadcrumbs set while it is
+// served. The scope is on the request's context (see ScopeFromContext) and
+// is the CurrentScope of the goroutine serving the request. A panic is sent
+// as an unhandled fatal event with the request, and then re-panics so the
+// server or an outer recovery middleware still handles it.
+//
+// Middleware works with net/http, http.ServeMux patterns and routers that
+// set Request.Pattern, such as chi (r.Use(cronitor.Middleware)).
+func Middleware(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope := NewScope()
+		r = r.WithContext(ContextWithScope(r.Context(), scope))
+		scope.SetHTTPRequest(r)
+		RunWithScope(scope, func() { h.ServeHTTP(w, r) })
+	})
+}
+
+// RunWithScope runs fn with s as the CurrentScope of the calling goroutine,
+// for framework integrations. A panic in fn is sent as an unhandled fatal
+// event with s, and then re-panics.
+func RunWithScope(s *Scope, fn func()) {
+	defer bindScope(s)()
+	defer RecoverAndRepanic(withScope(s))
+	fn()
+}
+
+// IP-carrying headers, sent only with SendDefaultPII.
+var clientAddressHeaders = map[string]bool{
+	"X-Forwarded-For": true, "X-Real-Ip": true, "Forwarded": true, "True-Client-Ip": true,
+	"Cf-Connecting-Ip": true, "X-Client-Ip": true, "X-Cluster-Client-Ip": true, "Fastly-Client-Ip": true,
+}
+
+// sensitiveName matches header, cookie and query names whose values are
+// credentials.
+var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|credential|jwt|bearer)`)
+
+func isSensitiveName(name string) bool {
+	return strings.EqualFold(name, "key") || sensitiveName.MatchString(name)
+}
+
+// requestPayload is the request as sent: credentials filtered, and cookies
+// and client addresses only with SendDefaultPII.
+type requestPayload struct {
+	URL         string            `json:"url,omitempty"`
+	Method      string            `json:"method,omitempty"`
+	QueryString string            `json:"query_string,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Cookies     string            `json:"cookies,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+}
+
+func newRequestPayload(req *Request) *requestPayload {
+	if req == nil {
+		return nil
+	}
+	out := &requestPayload{
+		URL:         truncate(stripUserinfo(req.URL), maxValueLength),
+		Method:      truncate(req.Method, maxFieldLength),
+		QueryString: truncate(filterQuery(req.QueryString), maxValueLength),
+	}
+	for name, values := range req.Headers {
+		canonical := http.CanonicalHeaderKey(name)
+		value := strings.Join(values, ", ")
+		switch {
+		case canonical == "Cookie":
+			if SendDefaultPII {
+				out.Cookies = truncate(filterCookies(value), maxValueLength)
+			}
+			continue
+		case clientAddressHeaders[canonical]:
+			if !SendDefaultPII {
+				continue
+			}
+		case isSensitiveName(canonical):
+			value = filtered
+		}
+		if out.Headers == nil {
+			out.Headers = map[string]string{}
+		}
+		out.Headers[truncate(canonical, maxFieldLength)] = truncate(value, maxValueLength)
+	}
+	if SendDefaultPII {
+		if host := clientHost(req.RemoteAddr); host != "" {
+			out.Env = map[string]string{"REMOTE_ADDR": host}
+		}
+	}
+	return out
+}
+
+func clientHost(addr string) string {
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
+}
+
+func stripUserinfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
+}
+
+// filterQuery replaces the values of credential parameters, keeping the
+// order and encoding of the rest.
+func filterQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parts := strings.Split(raw, "&")
+	for i, part := range parts {
+		name, _, hasValue := strings.Cut(part, "=")
+		decoded, err := url.QueryUnescape(name)
+		if err != nil {
+			decoded = name
+		}
+		if hasValue && isSensitiveName(decoded) {
+			parts[i] = name + "=" + filtered
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+func filterCookies(raw string) string {
+	parts := strings.Split(raw, ";")
+	for i, part := range parts {
+		name, _, hasValue := strings.Cut(strings.TrimSpace(part), "=")
+		if hasValue && isSensitiveName(name) {
+			parts[i] = " " + name + "=" + filtered
+			if i == 0 {
+				parts[i] = parts[i][1:]
+			}
+		}
+	}
+	return strings.Join(parts, ";")
+}

@@ -76,18 +76,27 @@ func (s callStack) each(visit func(runtime.Frame)) {
 	}
 }
 
-// frames returns the stack oldest call first, without this package's own
-// frames and without the frames of package runtime. A stack deeper than
-// maxFrames keeps both ends.
+// frames returns the stack oldest call first, without the frames of this
+// SDK and its integrations and without the frames of package runtime. A
+// stack taken while a panic unwinds starts where the first panic happened.
+// A stack deeper than maxFrames keeps both ends.
 func (s callStack) frames() []frame {
+	var all []runtime.Frame
+	s.each(func(fr runtime.Frame) { all = append(all, fr) })
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Function == "runtime.gopanic" {
+			all = all[i+1:]
+			break
+		}
+	}
 	var kept []runtime.Frame
-	s.each(func(fr runtime.Frame) {
+	for _, fr := range all {
 		pkg, _ := splitFunction(fr.Function)
-		if pkg == "runtime" || (pkg == ownPackage && !strings.HasSuffix(fr.File, "_test.go")) {
-			return
+		if pkg == "runtime" || (isOwnPackage(pkg) && !strings.HasSuffix(fr.File, "_test.go")) {
+			continue
 		}
 		kept = append(kept, fr)
-	})
+	}
 	if len(kept) > maxFrames {
 		half := maxFrames / 2
 		kept = append(kept[:half:half], kept[len(kept)-half:]...)
@@ -116,6 +125,43 @@ func (s callStack) frames() []frame {
 		})
 	}
 	return out
+}
+
+// ownModule is the import path prefix of this SDK's packages and of its
+// integration modules.
+var ownModule = strings.TrimSuffix(ownPackage, "/v2") + "/"
+
+func isOwnPackage(pkg string) bool {
+	return pkg == ownPackage || strings.HasPrefix(pkg, ownModule)
+}
+
+// errorStack is the stack an error recorded where it was created, for
+// errors that carry one: a StackTrace or Callers method returning program
+// counters, as errors from github.com/pkg/errors and
+// github.com/go-errors/errors have. A method that panics gives none.
+func errorStack(err error) (stack callStack) {
+	defer func() {
+		if recover() != nil {
+			stack = nil
+		}
+	}()
+	if e, ok := err.(interface{ Callers() []uintptr }); ok {
+		return callStack(e.Callers())
+	}
+	method := reflect.ValueOf(err).MethodByName("StackTrace")
+	if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 {
+		return nil
+	}
+	out := method.Type().Out(0)
+	if out.Kind() != reflect.Slice || out.Elem().Kind() != reflect.Uintptr {
+		return nil
+	}
+	pcs := method.Call(nil)[0]
+	stack = make(callStack, pcs.Len())
+	for i := range stack {
+		stack[i] = uintptr(pcs.Index(i).Uint())
+	}
+	return stack
 }
 
 // splitFunction splits a runtime function name such as

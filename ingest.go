@@ -43,19 +43,24 @@ func currentSDK() sdkInfo { return sdkInfo{Name: sdkName, Version: Version} }
 
 // event is the JSON payload of an error or message event.
 type event struct {
-	EventID     string            `json:"event_id"`
-	Timestamp   string            `json:"timestamp"`
-	Platform    string            `json:"platform"`
-	Level       string            `json:"level"`
-	ServerName  string            `json:"server_name"`
-	Tags        map[string]string `json:"tags"`
-	Extra       map[string]any    `json:"extra"`
-	SDK         sdkInfo           `json:"sdk"`
-	Fingerprint []string          `json:"fingerprint,omitempty"`
-	Release     string            `json:"release,omitempty"`
-	Environment string            `json:"environment,omitempty"`
-	Exception   *exceptionList    `json:"exception,omitempty"`
-	Message     *eventMessage     `json:"message,omitempty"`
+	EventID     string                    `json:"event_id"`
+	Timestamp   string                    `json:"timestamp"`
+	Platform    string                    `json:"platform"`
+	Level       string                    `json:"level"`
+	ServerName  string                    `json:"server_name"`
+	Tags        map[string]string         `json:"tags"`
+	Extra       map[string]any            `json:"extra"`
+	SDK         sdkInfo                   `json:"sdk"`
+	Fingerprint []string                  `json:"fingerprint,omitempty"`
+	Release     string                    `json:"release,omitempty"`
+	Environment string                    `json:"environment,omitempty"`
+	Exception   *exceptionList            `json:"exception,omitempty"`
+	Message     *eventMessage             `json:"message,omitempty"`
+	Transaction string                    `json:"transaction,omitempty"`
+	User        *userPayload              `json:"user,omitempty"`
+	Request     *requestPayload           `json:"request,omitempty"`
+	Contexts    map[string]map[string]any `json:"contexts,omitempty"`
+	Breadcrumbs *breadcrumbList           `json:"breadcrumbs,omitempty"`
 }
 
 type eventMessage struct {
@@ -190,13 +195,15 @@ var eventTrims = []struct {
 	note string
 	trim func(*event) bool
 }{
+	{"breadcrumbs dropped", dropBreadcrumbs},
 	{"source context dropped", dropSourceContext},
 	{"extra dropped", dropExtra},
 	{fmt.Sprintf("frames cut to the last %d per exception", trimmedFrames), keepLastFrames},
 }
 
 // eventBytes encodes ev, trimmed to at most maxEventBytes. An oversized event
-// loses every frame's surrounding source lines, then extra, then all but the
+// loses its breadcrumbs, then every frame's surrounding source lines, then
+// extra and custom contexts, then all but the
 // last 20 frames of each exception; extra["_trimmed"] says what was dropped.
 // ev itself is not changed.
 func eventBytes(ev *event) ([]byte, error) {
@@ -259,14 +266,31 @@ func dropSourceContext(ev *event) bool {
 	return dropped
 }
 
+func dropBreadcrumbs(ev *event) bool {
+	if ev.Breadcrumbs == nil {
+		return false
+	}
+	ev.Breadcrumbs = nil
+	return true
+}
+
 func dropExtra(ev *event) bool {
+	dropped := false
+	for name := range ev.Contexts {
+		if name != "os" && name != "runtime" && name != "device" {
+			dropped = true
+		}
+	}
+	if dropped {
+		ev.Contexts = eventContexts(nil)
+	}
 	for key := range ev.Extra {
 		if key != "_trimmed" {
 			ev.Extra = map[string]any{}
 			return true
 		}
 	}
-	return false
+	return dropped
 }
 
 func keepLastFrames(ev *event) bool {
