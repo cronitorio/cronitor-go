@@ -51,6 +51,9 @@ type Scope struct {
 	request     *Request
 	httpRequest *httpRequestRef
 	transaction string
+	// sentPanic identifies the last panic value sent with this scope by
+	// RunWithScope, when it can be compared safely (see identity).
+	sentPanic any
 }
 
 type breadcrumb struct {
@@ -190,6 +193,46 @@ func (s *Scope) SetHTTPRequest(r *http.Request) {
 	s.mu.Unlock()
 }
 
+// routeFrom makes r the request the transaction is read from, when the
+// scope has a request already: a handler nested in the one that called
+// SetHTTPRequest got its own copy of the request, and the router records
+// the route on that copy. It reports whether the scope had a request.
+func (s *Scope) routeFrom(r *http.Request) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.httpRequest == nil {
+		return false
+	}
+	if s.httpRequest.r != r {
+		s.httpRequest = &httpRequestRef{r: r, method: r.Method, owner: goroutineID()}
+	}
+	return true
+}
+
+// panicSent reports whether value was sent with this scope already: by a
+// RunWithScope on another goroutine, from which something in between, such
+// as http.TimeoutHandler, carried the panic over to this one.
+func (s *Scope) panicSent(value any) bool {
+	key, ok := identity(value)
+	if s == nil || !ok {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sentPanic == key
+}
+
+func (s *Scope) markPanicSent(value any) {
+	if key, ok := identity(value); s != nil && ok {
+		s.mu.Lock()
+		s.sentPanic = key
+		s.mu.Unlock()
+	}
+}
+
 // scopeSnapshot is what a set of scopes adds to one event.
 type scopeSnapshot struct {
 	user        User
@@ -294,19 +337,15 @@ func bindScope(s *Scope) (unbind func()) {
 	}
 }
 
-// boundScope is the innermost scope bound to the calling goroutine or, when
-// none is, to the goroutine that started it, or nil.
+// boundScope is the innermost scope bound to the calling goroutine, or nil.
+// The goroutine that started the calling one is never consulted: nothing
+// says which request it was serving when it did, and it may be serving
+// another one by now.
 func boundScope() *Scope {
 	if boundScopes.Load() == 0 {
 		return nil
 	}
-	if s := scopeBoundTo(goroutineID()); s != nil {
-		return s
-	}
-	if creator := creatorGoroutineID(); creator != 0 {
-		return scopeBoundTo(creator)
-	}
-	return nil
+	return scopeBoundTo(goroutineID())
 }
 
 func scopeBoundTo(gid uint64) *Scope {
@@ -319,9 +358,11 @@ func scopeBoundTo(gid uint64) *Scope {
 }
 
 // CurrentScope is the scope that package-level SetUser, SetTag, SetContext
-// and AddBreadcrumb change: the scope of the request being served on this
-// goroutine (see Middleware), or on the goroutine that started this one,
-// such as a handler run by http.TimeoutHandler; or else the global scope.
+// and AddBreadcrumb change: the scope of the request the calling goroutine
+// is serving (see Middleware), or else the global scope. A goroutine that a
+// handler starts with a go statement is not serving the request, so it gets
+// the global scope: start it with Go, or use ScopeFromContext with the
+// request's context, to stay in the scope of the request.
 func CurrentScope() *Scope {
 	if s := boundScope(); s != nil {
 		return s

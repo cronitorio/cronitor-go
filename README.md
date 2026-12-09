@@ -197,7 +197,22 @@ cronitor.AddBreadcrumb(cronitor.Breadcrumb{Category: "payment", Message: "card a
 cronitor.CaptureException(err, cronitor.WithUser(cronitor.User{ID: "u_7"}), cronitor.WithContext(ctx))
 ```
 
-Inside a request these change the request's scope, so one request's user never reaches another's events. That includes goroutines the serving goroutine starts while the request is served, such as the handler goroutine of `http.TimeoutHandler`; a goroutine started by one of those is not covered, so pass the request's context and use `cronitor.ScopeFromContext`, or start it with `cronitor.Go`. Outside a request they change the global scope. Each scope keeps the last 100 breadcrumbs (`cronitor.MaxBreadcrumbs`). The request's scope is also on its context: `cronitor.ScopeFromContext(r.Context())` gives it to code on other goroutines, and `cronitor.NewScope` with `cronitor.ContextWithScope` makes your own.
+Inside a request these change the request's scope, so one request's user never reaches another's events. Outside a request they change the global scope, which every event of the process carries. Each scope keeps the last 100 breadcrumbs (`cronitor.MaxBreadcrumbs`).
+
+"Inside a request" means on the goroutine that serves it, from the middleware until the handler returns. A goroutine that a handler starts is outside: it has the global scope, never the scope of whatever request its parent goroutine serves next. Keep it in the request's scope in one of two ways:
+
+```go
+// start it with cronitor.Go: it keeps the scope of this request, even after the request ended
+cronitor.Go(func() { sendReceipt(order) })
+
+// or take the scope from the request's context
+go func(ctx context.Context) {
+    cronitor.ScopeFromContext(ctx).AddBreadcrumb(cronitor.Breadcrumb{Message: "receipt queued"})
+    cronitor.CaptureException(err, cronitor.WithContext(ctx))
+}(r.Context())
+```
+
+`cronitor.NewScope` with `cronitor.ContextWithScope` makes a scope of your own.
 
 #### Web frameworks
 
@@ -210,6 +225,8 @@ http.ListenAndServe(":8080", cronitor.Middleware(mux))
 r := chi.NewRouter()
 r.Use(middleware.Recoverer, cronitor.Middleware)
 ```
+
+`http.TimeoutHandler` runs its handler on a goroutine of its own, so wrap the handler you give it: `http.TimeoutHandler(cronitor.Middleware(h), time.Second, "timeout")`. With `cronitor.Middleware` around the server as well, both share one scope and a panic is still sent once. A handler under `http.TimeoutHandler` that is not wrapped this way is outside the request: what it sets goes to the global scope.
 
 The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux` and chi), on the request `cronitor.Middleware` received. A middleware that passes a copy of the request on, such as chi's `middleware.RequestID`, hides the pattern from it, so register `cronitor.Middleware` after those. Other frameworks have their own module, so the core module depends on none of them:
 

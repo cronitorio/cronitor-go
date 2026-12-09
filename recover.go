@@ -63,8 +63,10 @@ func CapturePanic(value any, opts ...CaptureOption) (id string) {
 }
 
 // Go runs fn on a new goroutine that shares the calling goroutine's request
-// scope. A panic in fn is captured like RecoverAndRepanic and then crashes
-// the program, as it would without Go.
+// scope, and keeps it when the request has ended and the calling goroutine
+// serves another one. A goroutine started with a go statement has the
+// global scope instead. A panic in fn is captured like RecoverAndRepanic and
+// then crashes the program, as it would without Go.
 func Go(fn func()) {
 	scope := boundScope()
 	go func() {
@@ -99,7 +101,7 @@ func capturePanicTracked(value any, cfg captureConfig) (string, <-chan struct{})
 		return "", nil
 	}
 	all := currentStack().runtimeFrames()
-	if raisedAgain(all) {
+	if raisedAgain(all) || cfg.scope.panicSent(value) {
 		return "", nil
 	}
 	if cfg.level == "" {
@@ -111,7 +113,11 @@ func capturePanicTracked(value any, cfg captureConfig) (string, <-chan struct{})
 			frames = panicFrames(parsed)
 		}
 	}
-	return captureExceptionTracked(panicAsError(value), frames, mechanism{Type: "panic", Handled: false}, cfg)
+	id, done := captureExceptionTracked(panicAsError(value), frames, mechanism{Type: "panic", Handled: false}, cfg)
+	if id != "" {
+		cfg.scope.markPanicSent(value)
+	}
+	return id, done
 }
 
 // panicFrames is the stack of all, newest first, from where the panic being

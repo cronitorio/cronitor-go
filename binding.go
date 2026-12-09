@@ -219,34 +219,3 @@ func writingSDKLog() bool {
 	defer sdkLogMu.Unlock()
 	return sdkLogGIDs[gid] > 0
 }
-
-// creatorGoroutineID is the id of the goroutine that started the calling
-// one, read from the "created by ... in goroutine N" line that ends its
-// stack trace, or 0.
-func creatorGoroutineID() uint64 {
-	buf := make([]byte, 4096)
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		if len(buf) >= 1<<20 {
-			return 0
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	at := bytes.LastIndex(buf, []byte(" in goroutine "))
-	if at < 0 || !bytes.Contains(buf[bytes.LastIndexByte(buf[:at], '\n')+1:at], []byte("created by ")) {
-		return 0
-	}
-	digits := buf[at+len(" in goroutine "):]
-	if end := bytes.IndexByte(digits, '\n'); end >= 0 {
-		digits = digits[:end]
-	}
-	id, err := strconv.ParseUint(string(bytes.TrimSpace(digits)), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return id
-}

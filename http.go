@@ -85,24 +85,34 @@ func (h *httpRequestRef) transaction() string {
 // Middleware wraps h so that every request has its own scope: the request,
 // the route as the transaction, and the user and breadcrumbs set while it is
 // served. The scope is on the request's context (see ScopeFromContext) and
-// is the CurrentScope of the goroutine serving the request. A panic is sent
-// as an unhandled fatal event with the request, and then re-panics so the
-// server or an outer recovery middleware still handles it.
+// is the CurrentScope of the goroutine serving the request, until h
+// returns. A panic is sent as an unhandled fatal event with the request, and
+// then re-panics so the server or an outer recovery middleware still
+// handles it.
+//
+// A handler that runs h on a goroutine of its own, as http.TimeoutHandler
+// does, takes that goroutine out of the scope. Wrap what it runs:
+// http.TimeoutHandler(cronitor.Middleware(h), d, msg). A Middleware nested
+// in another one, on the same goroutine or not, shares its scope.
 //
 // Middleware works with net/http, http.ServeMux patterns and routers that
 // set Request.Pattern, such as chi (r.Use(cronitor.Middleware)).
 func Middleware(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scope := NewScope()
-		r = r.WithContext(ContextWithScope(r.Context(), scope))
-		scope.SetHTTPRequest(r)
+		scope := ScopeFromContext(r.Context())
+		if !scope.routeFrom(r) {
+			scope = NewScope()
+			r = r.WithContext(ContextWithScope(r.Context(), scope))
+			scope.SetHTTPRequest(r)
+		}
 		RunWithScope(scope, func() { h.ServeHTTP(w, r) })
 	})
 }
 
 // RunWithScope runs fn with s as the CurrentScope of the calling goroutine,
 // for framework integrations. A panic in fn is sent as an unhandled fatal
-// event with s, and then re-panics.
+// event with s, and then re-panics. Goroutines that fn starts are not in the
+// scope; see Go.
 func RunWithScope(s *Scope, fn func()) {
 	defer bindScope(s)()
 	defer RecoverAndRepanic(withScope(s))
