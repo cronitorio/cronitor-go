@@ -39,3 +39,56 @@ func TestBreadcrumbsAndOptInEvent(t *testing.T) {
 		t.Errorf("breadcrumbs %v", crumbs)
 	}
 }
+
+type codeError struct{ code int }
+
+// Error dereferences its receiver, so it panics on a nil *codeError.
+func (e *codeError) Error() string { return "code " + string(rune('0'+e.code)) }
+
+// zap prints a nil pointer in an error field as "<nil>". The core must not
+// panic on it, and it is not an error to report.
+func TestCoreNeverPanicsOnNilErrorFields(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	events := zapcore.ErrorLevel
+	log := zap.New(cronitorzap.NewCore(cronitorzap.Options{EventLevel: &events}))
+	var typedNil *codeError
+
+	cronitor.RunWithScope(cronitor.NewScope(), func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the core panicked into the caller: %v", r)
+			}
+		}()
+		log.Info("lookup", zap.Error(typedNil))
+		log.Error("charge failed", zap.Error(typedNil), zap.NamedError("cause", typedNil))
+	})
+
+	got := sink.Events(t)
+	if len(got) != 1 {
+		t.Fatalf("got %d events", len(got))
+	}
+	ev := got[0]
+	if ev["exception"] != nil || ev["message"].(map[string]any)["formatted"] != "charge failed" || ev["extra"].(map[string]any)["error"] != "<nil>" {
+		t.Errorf("a nil error field was not sent as a message with <nil>: exception %v message %v extra %v", ev["exception"] != nil, ev["message"], ev["extra"])
+	}
+	crumbs := ev["breadcrumbs"].(map[string]any)["values"].([]any)
+	if len(crumbs) != 1 || crumbs[0].(map[string]any)["data"].(map[string]any)["error"] != "<nil>" {
+		t.Errorf("breadcrumbs %v", crumbs)
+	}
+}
+
+// A field that panics while it is encoded panics in zap's own cores too,
+// but never through this one.
+func TestCoreWriteRecoversFromAPanickingField(t *testing.T) {
+	cronitortest.NewServer(t)
+	core := cronitorzap.NewCore(cronitorzap.Options{})
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("Write panicked into the caller: %v", r)
+		}
+	}()
+	field := zap.Object("order", zapcore.ObjectMarshalerFunc(func(zapcore.ObjectEncoder) error { panic("no fields for you") }))
+	if err := core.Write(zapcore.Entry{Level: zapcore.InfoLevel, Message: "charging"}, []zapcore.Field{field}); err != nil {
+		t.Errorf("Write returned %v", err)
+	}
+}

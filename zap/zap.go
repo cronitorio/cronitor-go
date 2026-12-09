@@ -3,6 +3,7 @@
 package cronitorzap
 
 import (
+	"reflect"
 	"time"
 
 	"go.uber.org/zap/zapcore"
@@ -56,13 +57,16 @@ func (c *core) Check(entry zapcore.Entry, checked *zapcore.CheckedEntry) *zapcor
 	return checked
 }
 
+// Write records entry. It never panics: a field that panics while it is
+// encoded must not crash the application through this core.
 func (c *core) Write(entry zapcore.Entry, fields []zapcore.Field) error {
+	defer func() { _ = recover() }()
 	enc := zapcore.NewMapObjectEncoder()
 	var err error
 	for _, list := range [][]zapcore.Field{c.fields, fields} {
 		for _, f := range list {
 			if f.Type == zapcore.ErrorType {
-				if e, ok := f.Interface.(error); ok && (err == nil || f.Key == "error") {
+				if e, ok := f.Interface.(error); ok && !isNilPointer(e) && (err == nil || f.Key == "error") {
 					err = e
 				}
 			}
@@ -89,6 +93,13 @@ func (c *core) Write(entry zapcore.Entry, fields []zapcore.Field) error {
 		cronitor.Flush(2 * time.Second)
 	}
 	return nil
+}
+
+// isNilPointer reports whether err holds a nil pointer. zap encodes such a
+// field as "<nil>"; it is no error to report.
+func isNilPointer(err error) bool {
+	v := reflect.ValueOf(err)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 func (c *core) Sync() error {
