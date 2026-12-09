@@ -73,3 +73,77 @@ func TestRequestCarriesNoPersonalDataByDefault(t *testing.T) {
 		t.Errorf("SendDefaultPII user %v", ev["user"])
 	}
 }
+
+// clientAddressHeaderNames are headers in which proxies, load balancers and
+// hosting platforms pass the address of the end user.
+var clientAddressHeaderNames = []string{
+	"Akamai-Client-Ip", "CF-Connecting-IP", "CF-Connecting-IPv6", "CF-Pseudo-IPv4", "CloudFront-Viewer-Address",
+	"Do-Connecting-Ip", "Fastly-Client-Ip", "Fly-Client-IP", "Forwarded", "Forwarded-For", "True-Client-Ip",
+	"X-Appengine-User-Ip", "X-Azure-ClientIP", "X-Azure-SocketIP", "X-Client-Ip", "X-Client-Real-Ip",
+	"X-Cluster-Client-Ip", "X-Coming-From", "X-Envoy-External-Address", "X-Forwarded", "X-Forwarded-Client-Ip",
+	"X-Forwarded-For", "X-Nf-Client-Connection-Ip", "X-Original-Forwarded-For", "X-Original-Remote-Addr",
+	"X-ProxyUser-Ip", "X-Real-Ip", "X-Remote-Addr", "X-Remote-Ip", "X-Vercel-Forwarded-For", "X-Vercel-Ip-City",
+}
+
+func requestWithHeaders(t *testing.T, headers map[string]string) map[string]any {
+	t.Helper()
+	srv := captureServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	scope := NewScope()
+	scope.SetHTTPRequest(req)
+	CaptureMessage("m", withScope(scope))
+	sent, _ := onlyEvent(t, srv)["request"].(map[string]any)["headers"].(map[string]any)
+	return sent
+}
+
+func TestClientAddressHeadersAreSentOnlyWithSendDefaultPII(t *testing.T) {
+	other := map[string]string{
+		"X-Request-Id": "req-1", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "shop.example.com", "Accept-Language": "pt",
+		"X-Zip": "1", "X-Membership": "gold", "Cf-Ray": "8a1", "X-Amzn-Trace-Id": "Root=1", "Sec-Fetch-User": "?1", "User-Agent": "curl",
+	}
+	headers := map[string]string{}
+	for name, value := range other {
+		headers[name] = value
+	}
+	for _, name := range clientAddressHeaderNames {
+		headers[name] = "203.0.113.7"
+	}
+
+	sent := requestWithHeaders(t, headers)
+	for _, name := range clientAddressHeaderNames {
+		if value, ok := sent[http.CanonicalHeaderKey(name)]; ok {
+			t.Errorf("%s: %v sent with SendDefaultPII = false", name, value)
+		}
+	}
+	for name := range other {
+		if sent[name] != headers[name] {
+			t.Errorf("%s was not sent, it holds no client address", name)
+		}
+	}
+
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
+	sent = requestWithHeaders(t, headers)
+	for _, name := range clientAddressHeaderNames {
+		if sent[http.CanonicalHeaderKey(name)] != "203.0.113.7" {
+			t.Errorf("%s not sent with SendDefaultPII = true", name)
+		}
+	}
+}
+
+func TestRefererIsFilteredLikeTheRequestURL(t *testing.T) {
+	for referer, want := range map[string]string{
+		"https://app.example.com/reset?token=reset-secret-1&step=2": "https://app.example.com/reset?token=" + filtered + "&step=2",
+		"https://ada:hunter2@app.example.com/orders?page=2#top":     "https://app.example.com/orders?page=2#top",
+		"https://app.example.com/reset?api_key=k1#access_token=t1":  "https://app.example.com/reset?api_key=" + filtered + "#access_token=" + filtered,
+		"https://app.example.com/orders":                            "https://app.example.com/orders",
+		"android-app://com.example.shop":                            "android-app://com.example.shop",
+	} {
+		if got := requestWithHeaders(t, map[string]string{"Referer": referer})["Referer"]; got != want {
+			t.Errorf("Referer %q sent as %q, want %q", referer, got, want)
+		}
+	}
+}

@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 - `Middleware` for net/http and chi: a scope per request with the request and the route as the transaction. The scope belongs to the goroutine serving the request until the handler returns. Goroutines a handler starts have the global scope unless they are started with `Go` or use the request's context; wrap the handler given to `http.TimeoutHandler` in `Middleware`.
 - `WithStackTrace` gives a panic reported after it was recovered the stack its framework kept.
 - Integration modules for gin, Echo v4 and v5, Fiber v2 and v3, Laravel Go, logrus and zap; `NewSlogHandler` for `log/slog`.
-- `SendDefaultPII` (default `false`) and `MaxBreadcrumbs` (default 100).
+- `SendDefaultPII` (default `false`) and `MaxBreadcrumbs` (default 100). Without `SendDefaultPII`, cookies, the client address and every header that carries one (recognised by name, such as `X-Forwarded-For`, `CF-Connecting-IPv6` or `Fly-Client-IP`) are left out. Credentials in headers, cookies, the query string and the `Referer` header are always filtered.
 - `PanicFlushTimeout` (default 2 seconds, `DefaultPanicFlushTimeout`) sets how long a panic that is raised again waits for its event. Web servers can set it to `0` so that a panicking request is not held while Cronitor is slow.
 - `cronitortest.NewServer` receives events in tests.
 

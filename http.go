@@ -128,11 +128,26 @@ func RunWithScope(s *Scope, fn func()) {
 	(&binding{scope: s, fn: fn, serving: true}).call()
 }
 
-// IP-carrying headers, sent only with SendDefaultPII.
-var clientAddressHeaders = map[string]bool{
-	"X-Forwarded-For": true, "X-Real-Ip": true, "Forwarded": true, "True-Client-Ip": true,
-	"Cf-Connecting-Ip": true, "X-Client-Ip": true, "X-Cluster-Client-Ip": true, "Fastly-Client-Ip": true,
-	"X-Original-Forwarded-For": true, "X-Envoy-External-Address": true, "X-Forwarded": true, "Forwarded-For": true,
+// Headers that carry the address of the client are sent only with
+// SendDefaultPII. Proxies, load balancers and hosting platforms each have
+// their own, so they are recognised by the parts of their name, not from a
+// list: a part that is "ip", "ipv4", "ipv6", "addr" or "address", alone or
+// after a word such as "client" (Fly-Client-IP, CF-Connecting-IPv6,
+// X-Azure-ClientIP, CloudFront-Viewer-Address, X-Remote-Addr), and any name
+// with "forwarded" in it (Forwarded, X-Vercel-Forwarded-For) except those
+// that describe the proxied request instead of the client.
+var (
+	clientAddressName   = regexp.MustCompile(`(^|[-_])([a-z]*(client|socket|remote|real|user|source|peer))?(ip|ipv4|ipv6|addr|address)($|[-_])`)
+	forwardedNoAddress  = regexp.MustCompile(`[-_](proto|protocol|scheme|ssl|host|port|server|prefix|uri|path|method)$`)
+	otherAddressHeaders = map[string]bool{"x-coming-from": true}
+)
+
+func isClientAddressHeader(name string) bool {
+	name = strings.ToLower(name)
+	if strings.Contains(name, "forwarded") {
+		return !forwardedNoAddress.MatchString(name)
+	}
+	return otherAddressHeaders[name] || clientAddressName.MatchString(name)
 }
 
 // sensitiveName matches header, cookie and query names whose values are
@@ -172,12 +187,14 @@ func newRequestPayload(req *Request) *requestPayload {
 				out.Cookies = truncate(filterCookies(value), maxValueLength)
 			}
 			continue
-		case clientAddressHeaders[canonical]:
+		case isSensitiveName(canonical):
+			value = filtered
+		case isClientAddressHeader(canonical):
 			if !SendDefaultPII {
 				continue
 			}
-		case isSensitiveName(canonical):
-			value = filtered
+		case canonical == "Referer":
+			value = filterURL(value)
 		}
 		if out.Headers == nil {
 			out.Headers = map[string]string{}
@@ -214,6 +231,22 @@ func stripUserinfo(raw string) string {
 	}
 	u.User = nil
 	return u.String()
+}
+
+// filterURL is a URL from a header value, such as Referer, filtered like
+// the URL of the request itself: without userinfo, and with the values of
+// credential parameters replaced in its query and its fragment.
+func filterURL(raw string) string {
+	rest, fragment, hasFragment := strings.Cut(raw, "#")
+	base, query, hasQuery := strings.Cut(rest, "?")
+	out := stripUserinfo(base)
+	if hasQuery {
+		out += "?" + filterQuery(query)
+	}
+	if hasFragment {
+		out += "#" + filterQuery(fragment)
+	}
+	return out
 }
 
 // filterQuery replaces the values of credential parameters, keeping the
