@@ -73,11 +73,12 @@ func (h *Hook) Fire(entry *logrus.Entry) error {
 		data[key] = value
 	}
 	level := cronitorLevel(entry.Level)
-	scope := cronitor.CurrentScope()
+	var scope *cronitor.Scope
 	if entry.Context != nil {
-		if s := cronitor.ScopeFromContext(entry.Context); s != nil {
-			scope = s
-		}
+		scope = cronitor.ScopeFromContext(entry.Context)
+	}
+	if scope == nil {
+		scope = cronitor.CurrentScope()
 	}
 	if entry.Level <= h.breadcrumbs {
 		defer scope.AddBreadcrumb(cronitor.Breadcrumb{
