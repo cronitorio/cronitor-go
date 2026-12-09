@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*" # the core module
+      - "*/v*" # an integration module, such as gin/v0.1.0; see RELEASING.md
   workflow_dispatch:
     inputs:
       version:
@@ -23,6 +24,8 @@ env:
 
 jobs:
   release:
+    # The core module: a v* tag, or a run started by hand.
+    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -57,6 +60,16 @@ jobs:
             (cd "${mod}" && go vet ./... && go test -race ./...)
             echo "::endgroup::"
           done
+      - name: Integration modules require this release or an older one
+        env:
+          VERSION: v${{ steps.version.outputs.version }}
+        run: |
+          for mod in $(find . -mindepth 2 -name go.mod -not -path './.git/*' -exec dirname {} \; | sort); do
+            required="$(cd "${mod}" && go list -m -f '{{.Version}}' github.com/cronitorio/cronitor-go/v2)"
+            newest="$(printf '%s\n%s\n' "${VERSION}" "${required}" | sort -V | tail -n 1)"
+            [ "${newest}" = "${VERSION}" ] \
+              || { echo "${mod} requires core ${required}, which is newer than ${VERSION}"; exit 1; }
+          done
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -71,3 +84,46 @@ jobs:
       - name: Request pkg.go.dev index
         continue-on-error: true
         run: curl -sSf "https://proxy.golang.org/github.com/cronitorio/cronitor-go/v2/@v/v${{ steps.version.outputs.version }}.info"
+
+  integration:
+    # An integration module: a tag such as gin/v0.1.0 releases the module in
+    # the directory gin. The core version it requires must be published.
+    if: github.event_name == 'push' && contains(github.ref_name, '/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - name: Resolve module and version
+        id: module
+        run: |
+          dir="${GITHUB_REF_NAME%/*}"
+          version="${GITHUB_REF_NAME##*/}"
+          echo "${dir}" | grep -Eq '^[a-z0-9]+$' \
+            || { echo "${dir} is not a module directory name"; exit 1; }
+          echo "${version}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "Version ${version} is not vMAJOR.MINOR.PATCH"; exit 1; }
+          [ -f "${dir}/go.mod" ] || { echo "No go.mod in ${dir}"; exit 1; }
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Run Tests
+        working-directory: ${{ steps.module.outputs.dir }}
+        run: go vet ./... && go test -race ./...
+      - name: Build against the published core module
+        env:
+          MODULE_DIR: ${{ steps.module.outputs.dir }}
+        run: |
+          .github/scripts/consumer-build.sh "${MODULE_DIR}" > consumer.log 2>&1 || { cat consumer.log; exit 1; }
+          cat consumer.log
+          grep -q '^MODE released' consumer.log \
+            || { echo "The core version this module requires is not published. Release the core first; see RELEASING.md."; exit 1; }
+      - name: Request pkg.go.dev index
+        continue-on-error: true
+        env:
+          MODULE_DIR: ${{ steps.module.outputs.dir }}
+          VERSION: ${{ steps.module.outputs.version }}
+        run: curl -sSf "https://proxy.golang.org/github.com/cronitorio/cronitor-go/${MODULE_DIR}/@v/${VERSION}.info"
