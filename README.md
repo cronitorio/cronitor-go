@@ -248,6 +248,8 @@ The route comes from `Request.Pattern` (Go 1.23 and later, set by `http.ServeMux
 | Fiber v3 | `github.com/cronitorio/cronitor-go/fiberv3` | `app.Use(recover.New(), cronitorfiberv3.New())` |
 | Laravel Go | `github.com/cronitorio/cronitor-go/laravel` | `web.Errors{Report: cronitorlaravel.Report}` |
 
+Each integration module is versioned on its own and requires the core release that has the APIs it uses, `v2.1.0` or later; `go get` of the module brings it in.
+
 With Fiber v2 the route is set only on panics. Laravel Go recovers handler panics itself and hands every server error to its `Report` hook: `cronitorlaravel.Report` sends a panic as an unhandled `fatal` event with its stack from where the handler panicked, and an error returned with `web.Fail` as a handled error, both with the request and the route. A panic in background work (`r.Background`) is sent with the stack Laravel Go kept from where it panicked. Wrap the app in `cronitor.Middleware` (`http.ListenAndServe(addr, cronitor.Middleware(app))`) so that the user, tags and breadcrumbs a handler sets stay with its request; without it they go to the global scope and reach every later event.
 
 #### Logging

@@ -2,7 +2,7 @@ module github.com/cronitorio/cronitor-go/echov5
 
 go 1.25.0
 
-require github.com/cronitorio/cronitor-go/v2 v2.0.1
+require github.com/cronitorio/cronitor-go/v2 v2.1.0
 
 require (
 	github.com/labstack/echo/v5 v5.4.7

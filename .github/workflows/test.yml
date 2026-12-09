@@ -106,6 +106,28 @@ jobs:
         working-directory: ${{ matrix.module }}
         run: go mod tidy -diff
 
+  # What an application gets: the integration module as a dependency, where
+  # its replace directive is ignored and the core module is the version in
+  # its require line. The script says in its log which of its two modes ran:
+  # "released" builds against the published core version; "pre-release"
+  # (the required core version is not tagged yet, see RELEASING.md) builds a
+  # scratch application against this checkout.
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [gin, echo, echov5, fiber, fiberv3, laravel, logrus, zap]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Build as a dependency of an application
+        run: .github/scripts/consumer-build.sh "${{ matrix.module }}"
+
   # The go.mod files pin the oldest framework version each module supports.
   # Users get the newest one, so test against it once a week.
   latest-frameworks:
