@@ -14,19 +14,29 @@ on:
 permissions:
   contents: write # create the release tag on workflow_dispatch
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.24"
+          go-version: "1.27"
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            version="${{ inputs.version }}"
+            version="${INPUT_VERSION}"
           else
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -40,6 +50,13 @@ jobs:
             || { echo "Requested ${{ steps.version.outputs.version }} but version.go has ${version}"; exit 1; }
       - name: Run Tests
         run: go test -race ./...
+      - name: Run the tests of every integration module against this commit
+        run: |
+          for mod in $(find . -mindepth 2 -name go.mod -not -path './.git/*' -exec dirname {} \; | sort); do
+            echo "::group::${mod}"
+            (cd "${mod}" && go vet ./... && go test -race ./...)
+            echo "::endgroup::"
+          done
       - name: Create release tag
         if: github.event_name == 'workflow_dispatch'
         run: |
