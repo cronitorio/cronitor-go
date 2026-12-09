@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - `Recover`, `RecoverWithContext`, `RecoverAndRepanic`, `RecoverAndRepanicWithContext`, `CapturePanic` and `Go` send panics as unhandled `fatal` events (mechanism `panic`) with the stack from where the panic happened.
 - Scopes: `SetUser`, `SetTag`, `SetContext`, `AddBreadcrumb`, `CurrentScope`, `NewScope`, `ContextWithScope`, `ScopeFromContext`, `RunWithScope`, and the capture options `WithUser` and `WithContext`. Events carry `user`, `breadcrumbs`, `contexts` (including `os`, `runtime` and `device`), `request` and `transaction`.
 - `Middleware` for net/http and chi: a scope per request with the request and the route as the transaction.
+- `WithStackTrace` gives a panic reported after it was recovered the stack its framework kept.
 - Integration modules for gin, Echo v4 and v5, Fiber v2 and v3, Laravel Go, logrus and zap; `NewSlogHandler` for `log/slog`.
 - `SendDefaultPII` (default `false`) and `MaxBreadcrumbs` (default 100).
 - `cronitortest.NewServer` receives events in tests.
@@ -16,7 +17,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - An error with a `StackTrace()` or `Callers()` method returning program counters is sent with that stack, which changes the grouping of such errors.
-- A stack taken while a panic unwinds starts where the panic happened, so `CaptureException` called from a deferred recover points at the panic.
+- Request headers and cookies are dropped from an event over 900 KB before its frames are cut.
 - A panicking `Job` sends its event with level `fatal`.
 
 ## 2.0.1
