@@ -68,12 +68,7 @@ func CapturePanic(value any, opts ...CaptureOption) (id string) {
 // global scope instead. A panic in fn is captured like RecoverAndRepanic and
 // then crashes the program, as it would without Go.
 func Go(fn func()) {
-	scope := boundScope()
-	go func() {
-		defer bindScope(scope)()
-		defer RecoverAndRepanic()
-		fn()
-	}()
+	go (&binding{scope: boundScope(), fn: fn}).call()
 }
 
 func capturePanic(value any, wait bool, cfg captureConfig) {

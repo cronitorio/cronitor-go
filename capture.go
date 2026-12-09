@@ -258,12 +258,16 @@ func newEvent(cfg captureConfig, defaultLevel Level) *event {
 		env = Environment
 	}
 
-	scopes := []*Scope{globalScope, boundScope()}
+	scopes := []*Scope{globalScope}
+	current := currentBinding()
+	if current != nil {
+		scopes = append(scopes, current.scope)
+	}
 	if cfg.ctx != nil {
 		scopes = append(scopes, ScopeFromContext(cfg.ctx))
 	}
 	scopes = append(scopes, cfg.scope)
-	snap := snapshot(scopes)
+	snap := snapshot(scopes, current)
 
 	tags := make(map[string]string, len(cfg.tags)+len(snap.tags)+2)
 	if monitor != "" {

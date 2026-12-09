@@ -31,9 +31,16 @@ var (
 	runningJobs atomic.Int64
 )
 
+// goroutineIDReads counts the calls of goroutineID.
+var goroutineIDReads atomic.Int64
+
 // goroutineID is the id of the calling goroutine, read from the first line
 // of its stack trace ("goroutine 18 [running]:"), or 0 if it cannot be read.
+// Formatting the trace takes about 10 microseconds, so the id is only read
+// while a job is running or the SDK writes a log line, never to find the
+// scope of a request; see marks.go.
 func goroutineID() uint64 {
+	goroutineIDReads.Add(1)
 	var buf [64]byte
 	line := bytes.TrimPrefix(buf[:runtime.Stack(buf[:], false)], []byte("goroutine "))
 	end := bytes.IndexByte(line, ' ')

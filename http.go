@@ -56,20 +56,30 @@ func RequestFromHTTP(r *http.Request) Request {
 
 // httpRequestRef is the request a router records its route pattern on. The
 // router writes the pattern on the goroutine serving the request, so only
-// that goroutine reads it; others see the pattern it read last.
+// that goroutine reads it: the one whose binding is owner. Others see the
+// pattern it read last, which is the final one once the handler returned.
 type httpRequestRef struct {
 	r      *http.Request
 	method string
-	owner  uint64
+	owner  atomic.Pointer[binding]
 	seen   atomic.Pointer[string]
 }
 
-// transaction is "METHOD pattern" when the router recorded a pattern.
-func (h *httpRequestRef) transaction() string {
-	var pattern string
-	if goroutineID() == h.owner {
-		pattern = requestPattern(h.r)
+// remember reads the pattern, for the owner, and keeps it for the others.
+func (h *httpRequestRef) remember() string {
+	pattern := requestPattern(h.r)
+	if seen := h.seen.Load(); (seen == nil && pattern != "") || (seen != nil && *seen != pattern) {
 		h.seen.Store(&pattern)
+	}
+	return pattern
+}
+
+// transaction is "METHOD pattern" when the router recorded a pattern.
+// current is the binding of the calling goroutine, or nil.
+func (h *httpRequestRef) transaction(current *binding) string {
+	var pattern string
+	if current != nil && h.owner.Load() == current {
+		pattern = h.remember()
 	} else if seen := h.seen.Load(); seen != nil {
 		pattern = *seen
 	}
@@ -114,9 +124,7 @@ func Middleware(h http.Handler) http.Handler {
 // event with s, and then re-panics. Goroutines that fn starts are not in the
 // scope; see Go.
 func RunWithScope(s *Scope, fn func()) {
-	defer bindScope(s)()
-	defer RecoverAndRepanic(withScope(s))
-	fn()
+	(&binding{scope: s, fn: fn, serving: true}).call()
 }
 
 // IP-carrying headers, sent only with SendDefaultPII.
