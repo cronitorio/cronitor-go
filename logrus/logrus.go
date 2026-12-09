@@ -3,6 +3,8 @@
 package cronitorlogrus
 
 import (
+	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -54,16 +56,19 @@ func (h *Hook) Levels() []logrus.Level {
 	return out
 }
 
-// Fire records entry.
+// Fire records entry. It never panics: a hook that did would turn a log
+// call into a crash of the application.
 func (h *Hook) Fire(entry *logrus.Entry) error {
+	defer func() { _ = recover() }()
 	data := make(map[string]any, len(entry.Data))
 	var err error
 	for key, value := range entry.Data {
 		if e, ok := value.(error); ok {
-			if key == logrus.ErrorKey || err == nil {
+			text, isNil := errorText(e)
+			if !isNil && (key == logrus.ErrorKey || err == nil) {
 				err = e
 			}
-			value = e.Error()
+			value = text
 		}
 		data[key] = value
 	}
@@ -96,6 +101,22 @@ func (h *Hook) Fire(entry *logrus.Entry) error {
 		cronitor.Flush(2 * time.Second)
 	}
 	return nil
+}
+
+// errorText is err.Error() for the breadcrumb and the extra data. A nil
+// pointer in the interface, whose Error method would dereference it, gives
+// "<nil>" as logrus prints it, and isNil: it is no error to report. An Error
+// method that panics gives a placeholder.
+func errorText(err error) (text string, isNil bool) {
+	if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+		return "<nil>", true
+	}
+	defer func() {
+		if recover() != nil {
+			text = fmt.Sprintf("<unprintable %T>", err)
+		}
+	}()
+	return err.Error(), false
 }
 
 func cronitorLevel(level logrus.Level) cronitor.Level {

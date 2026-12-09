@@ -40,3 +40,53 @@ func TestBreadcrumbsAndOptInEvent(t *testing.T) {
 		t.Errorf("breadcrumbs %v", crumbs)
 	}
 }
+
+type codeError struct{ code int }
+
+// Error dereferences its receiver, so it panics on a nil *codeError.
+func (e *codeError) Error() string { return "code " + string(rune('0'+e.code)) }
+
+type panickyError struct{}
+
+func (panickyError) Error() string { panic("no text for you") }
+
+// A nil pointer in an error field is a common mistake that logrus itself
+// prints as "<nil>". The hook must not turn it into a panic in the
+// application, nor an Error method that panics.
+func TestHookNeverPanicsOnErrorFields(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	events := logrus.ErrorLevel
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	log.AddHook(cronitorlogrus.NewHook(cronitorlogrus.Options{EventLevel: &events}))
+	ctx := cronitor.ContextWithScope(context.Background(), cronitor.NewScope())
+	var typedNil *codeError
+
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the hook panicked into the caller: %v", r)
+			}
+		}()
+		log.WithContext(ctx).WithError(typedNil).Info("lookup")
+		log.WithContext(ctx).WithError(typedNil).Error("charge failed")
+		log.WithContext(ctx).WithField("cause", panickyError{}).Error("refund failed")
+	}()
+
+	got := sink.Events(t)
+	if len(got) != 2 {
+		t.Fatalf("got %d events", len(got))
+	}
+	first := got[0]
+	if first["exception"] != nil || first["message"].(map[string]any)["formatted"] != "charge failed" || first["extra"].(map[string]any)["error"] != "<nil>" {
+		t.Errorf("a nil error field was not sent as a message with <nil>: exception %v message %v extra %v", first["exception"] != nil, first["message"], first["extra"])
+	}
+	crumbs := first["breadcrumbs"].(map[string]any)["values"].([]any)
+	if len(crumbs) != 1 || crumbs[0].(map[string]any)["data"].(map[string]any)["error"] != "<nil>" {
+		t.Errorf("breadcrumbs %v", crumbs)
+	}
+	exc := got[1]["exception"].(map[string]any)["values"].([]any)[0].(map[string]any)
+	if exc["value"] != "<unprintable cronitorlogrus_test.panickyError>" {
+		t.Errorf("exception %v", exc)
+	}
+}
