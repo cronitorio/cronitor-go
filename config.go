@@ -103,12 +103,26 @@ func envSeconds(name string, fallback time.Duration) time.Duration {
 
 var discardLogger = log.New(io.Discard, "", 0)
 
-// logger is Logger, or a logger that discards everything when Logger is nil.
-func logger() *log.Logger {
+// sdkLogger writes this SDK's own log lines. An event captured while one is
+// written, by a logging integration that Logger writes to, is dropped.
+type sdkLogger struct{ l *log.Logger }
+
+func (s sdkLogger) Print(v ...any) {
+	defer markSDKLog()()
+	s.l.Print(v...)
+}
+
+func (s sdkLogger) Printf(format string, v ...any) {
+	defer markSDKLog()()
+	s.l.Printf(format, v...)
+}
+
+// logger writes to Logger, or discards everything when Logger is nil.
+func logger() sdkLogger {
 	if l := Logger; l != nil {
-		return l
+		return sdkLogger{l}
 	}
-	return discardLogger
+	return sdkLogger{discardLogger}
 }
 
 // ingestTimeout is the time allowed for one ping or one error event.

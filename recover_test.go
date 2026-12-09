@@ -21,8 +21,8 @@ func TestRecoverSendsUnhandledFatalFromPanicSite(t *testing.T) {
 	}()
 
 	events := srv.Envelopes(t)
-	if len(events) != 2 {
-		t.Fatalf("expected 2 events, got %d", len(events))
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
 	}
 	for _, env := range events {
 		ev := env.Event

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -198,12 +197,13 @@ var eventTrims = []struct {
 	{"breadcrumbs dropped", dropBreadcrumbs},
 	{"source context dropped", dropSourceContext},
 	{"extra dropped", dropExtra},
+	{"request headers and cookies dropped", dropRequestHeaders},
 	{fmt.Sprintf("frames cut to the last %d per exception", trimmedFrames), keepLastFrames},
 }
 
 // eventBytes encodes ev, trimmed to at most maxEventBytes. An oversized event
 // loses its breadcrumbs, then every frame's surrounding source lines, then
-// extra and custom contexts, then all but the
+// extra and custom contexts, then request headers and cookies, then all but the
 // last 20 frames of each exception; extra["_trimmed"] says what was dropped.
 // ev itself is not changed.
 func eventBytes(ev *event) ([]byte, error) {
@@ -274,6 +274,16 @@ func dropBreadcrumbs(ev *event) bool {
 	return true
 }
 
+func dropRequestHeaders(ev *event) bool {
+	if ev.Request == nil || (len(ev.Request.Headers) == 0 && ev.Request.Cookies == "") {
+		return false
+	}
+	req := *ev.Request
+	req.Headers, req.Cookies = nil, ""
+	ev.Request = &req
+	return true
+}
+
 func dropExtra(ev *event) bool {
 	dropped := false
 	for name := range ev.Contexts {
@@ -323,7 +333,7 @@ type queuedEvent struct {
 	eventID string
 	payload []byte
 	timeout time.Duration
-	logger  *log.Logger
+	logger  sdkLogger
 	// done is closed once the event was sent or dropped by the worker.
 	done chan struct{}
 }

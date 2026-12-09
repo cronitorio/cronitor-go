@@ -186,7 +186,7 @@ func (s *Scope) SetHTTPRequest(r *http.Request) {
 	}
 	req := RequestFromHTTP(r)
 	s.mu.Lock()
-	s.request, s.httpRequest = &req, &httpRequestRef{r: r}
+	s.request, s.httpRequest = &req, &httpRequestRef{r: r, method: r.Method, owner: goroutineID()}
 	s.mu.Unlock()
 }
 
@@ -294,12 +294,22 @@ func bindScope(s *Scope) (unbind func()) {
 	}
 }
 
-// boundScope is the innermost scope bound to the calling goroutine, or nil.
+// boundScope is the innermost scope bound to the calling goroutine or, when
+// none is, to the goroutine that started it, or nil.
 func boundScope() *Scope {
 	if boundScopes.Load() == 0 {
 		return nil
 	}
-	gid := goroutineID()
+	if s := scopeBoundTo(goroutineID()); s != nil {
+		return s
+	}
+	if creator := creatorGoroutineID(); creator != 0 {
+		return scopeBoundTo(creator)
+	}
+	return nil
+}
+
+func scopeBoundTo(gid uint64) *Scope {
 	scopesMu.Lock()
 	defer scopesMu.Unlock()
 	if list := scopesByGID[gid]; len(list) > 0 {
@@ -310,7 +320,8 @@ func boundScope() *Scope {
 
 // CurrentScope is the scope that package-level SetUser, SetTag, SetContext
 // and AddBreadcrumb change: the scope of the request being served on this
-// goroutine (see Middleware), or else the global scope.
+// goroutine (see Middleware), or on the goroutine that started this one,
+// such as a handler run by http.TimeoutHandler; or else the global scope.
 func CurrentScope() *Scope {
 	if s := boundScope(); s != nil {
 		return s

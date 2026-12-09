@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 )
 
 // SendDefaultPII controls whether events carry personal data that the SDK
@@ -53,19 +54,32 @@ func RequestFromHTTP(r *http.Request) Request {
 	return req
 }
 
-// httpRequestRef is the request a router records its route pattern on.
-type httpRequestRef struct{ r *http.Request }
+// httpRequestRef is the request a router records its route pattern on. The
+// router writes the pattern on the goroutine serving the request, so only
+// that goroutine reads it; others see the pattern it read last.
+type httpRequestRef struct {
+	r      *http.Request
+	method string
+	owner  uint64
+	seen   atomic.Pointer[string]
+}
 
 // transaction is "METHOD pattern" when the router recorded a pattern.
 func (h *httpRequestRef) transaction() string {
-	pattern := requestPattern(h.r)
+	var pattern string
+	if goroutineID() == h.owner {
+		pattern = requestPattern(h.r)
+		h.seen.Store(&pattern)
+	} else if seen := h.seen.Load(); seen != nil {
+		pattern = *seen
+	}
 	if pattern == "" {
 		return ""
 	}
 	if strings.Contains(pattern, " ") {
 		return pattern
 	}
-	return h.r.Method + " " + pattern
+	return h.method + " " + pattern
 }
 
 // Middleware wraps h so that every request has its own scope: the request,
@@ -99,11 +113,12 @@ func RunWithScope(s *Scope, fn func()) {
 var clientAddressHeaders = map[string]bool{
 	"X-Forwarded-For": true, "X-Real-Ip": true, "Forwarded": true, "True-Client-Ip": true,
 	"Cf-Connecting-Ip": true, "X-Client-Ip": true, "X-Cluster-Client-Ip": true, "Fastly-Client-Ip": true,
+	"X-Original-Forwarded-For": true, "X-Envoy-External-Address": true, "X-Forwarded": true, "Forwarded-For": true,
 }
 
 // sensitiveName matches header, cookie and query names whose values are
 // credentials.
-var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|credential|jwt|bearer)`)
+var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|subscription[-_]?key|credential|jwt|bearer|sessid|^sid$|\.sid$|^sig$)`)
 
 func isSensitiveName(name string) bool {
 	return strings.EqualFold(name, "key") || sensitiveName.MatchString(name)
@@ -167,7 +182,15 @@ func clientHost(addr string) string {
 
 func stripUserinfo(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
+	if err != nil {
+		if scheme, rest, ok := strings.Cut(raw, "://"); ok {
+			if at := strings.LastIndex(rest, "@"); at >= 0 && !strings.ContainsAny(rest[:at], "/?#") {
+				return scheme + "://" + rest[at+1:]
+			}
+		}
+		return raw
+	}
+	if u.User == nil {
 		return raw
 	}
 	u.User = nil

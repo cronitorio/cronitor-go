@@ -58,14 +58,14 @@ var jobEventWait = 2 * time.Second
 // captureJobFailure sends err as an unhandled event bound to one run of the
 // monitor key, and waits up to jobEventWait for it to be sent. An error that
 // was captured while run was active is not sent again.
-func captureJobFailure(run *jobRun, err error, stack callStack, level Level, key, series, env string) {
+func captureJobFailure(run *jobRun, err error, frames []frame, level Level, key, series, env string) {
 	var id string
 	defer recoverCapture(&id)
 	if wasCaptured(run, err) {
 		return
 	}
 	cfg := captureConfig{monitor: key, series: series, env: env, level: level}
-	id, done := captureExceptionTracked(err, stack, mechanism{Type: "cronitor.job", Handled: false}, cfg)
+	id, done := captureExceptionTracked(err, frames, mechanism{Type: "cronitor.job", Handled: false}, cfg)
 	if done == nil {
 		return
 	}
@@ -144,7 +144,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 			if r := recover(); r != nil {
 				monitor.Ping(PingOptions{State: StateFail, Message: fmt.Sprint(r), Metrics: duration(), Series: series}) //nolint:errcheck
 				if cfg.captures() {
-					captureJobFailure(run, panicAsError(r), currentStack(), LevelFatal, key, series, monitor.Env())
+					captureJobFailure(run, panicAsError(r), panicFrames(currentStack().runtimeFrames()), LevelFatal, key, series, monitor.Env())
 				}
 				panic(r)
 			}
@@ -155,7 +155,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	if err != nil {
 		monitor.Ping(PingOptions{State: StateFail, Message: errorText(err), Metrics: duration(), Series: series}) //nolint:errcheck
 		if cfg.captures() {
-			captureJobFailure(run, err, currentStack(), LevelError, key, series, monitor.Env())
+			captureJobFailure(run, err, currentStack().frames(), LevelError, key, series, monitor.Env())
 		}
 		return out, err
 	}

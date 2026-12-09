@@ -184,3 +184,69 @@ func CurrentJob() (key, series string, ok bool) {
 	}
 	return "", "", false
 }
+
+// Goroutines writing one of this SDK's log lines, by id.
+var (
+	sdkLogMu   sync.Mutex
+	sdkLogGIDs = map[uint64]int{}
+	sdkLogging atomic.Int64
+)
+
+// markSDKLog marks the calling goroutine as writing an SDK log line until
+// the returned function is called.
+func markSDKLog() (unmark func()) {
+	gid := goroutineID()
+	sdkLogMu.Lock()
+	sdkLogGIDs[gid]++
+	sdkLogMu.Unlock()
+	sdkLogging.Add(1)
+	return func() {
+		sdkLogMu.Lock()
+		if sdkLogGIDs[gid]--; sdkLogGIDs[gid] <= 0 {
+			delete(sdkLogGIDs, gid)
+		}
+		sdkLogMu.Unlock()
+		sdkLogging.Add(-1)
+	}
+}
+
+func writingSDKLog() bool {
+	if sdkLogging.Load() == 0 {
+		return false
+	}
+	gid := goroutineID()
+	sdkLogMu.Lock()
+	defer sdkLogMu.Unlock()
+	return sdkLogGIDs[gid] > 0
+}
+
+// creatorGoroutineID is the id of the goroutine that started the calling
+// one, read from the "created by ... in goroutine N" line that ends its
+// stack trace, or 0.
+func creatorGoroutineID() uint64 {
+	buf := make([]byte, 4096)
+	for {
+		n := runtime.Stack(buf, false)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		if len(buf) >= 1<<20 {
+			return 0
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	at := bytes.LastIndex(buf, []byte(" in goroutine "))
+	if at < 0 || !bytes.Contains(buf[bytes.LastIndexByte(buf[:at], '\n')+1:at], []byte("created by ")) {
+		return 0
+	}
+	digits := buf[at+len(" in goroutine "):]
+	if end := bytes.IndexByte(digits, '\n'); end >= 0 {
+		digits = digits[:end]
+	}
+	id, err := strconv.ParseUint(string(bytes.TrimSpace(digits)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}

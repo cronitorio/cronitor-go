@@ -76,6 +76,7 @@ type captureConfig struct {
 	user           *User
 	ctx            context.Context
 	scope          *Scope
+	panicStack     []byte
 }
 
 // CaptureOption customises CaptureException and CaptureMessage.
@@ -128,6 +129,14 @@ func WithContext(ctx context.Context) CaptureOption {
 	return func(c *captureConfig) { c.ctx = ctx }
 }
 
+// WithStackTrace gives a panic event the stack in trace, a goroutine stack
+// trace as runtime/debug.Stack formats it, for a panic a framework recovered
+// and reports after its deferred function returned. A panic captured while
+// it is still unwinding keeps the stack it is captured with.
+func WithStackTrace(trace []byte) CaptureOption {
+	return func(c *captureConfig) { c.panicStack = trace }
+}
+
 // withScope merges s into the event, as WithContext merges the scope of a
 // context.
 func withScope(s *Scope) CaptureOption {
@@ -150,7 +159,7 @@ func newCaptureConfig(opts []CaptureOption) captureConfig {
 // background; see Flush.
 func CaptureException(err error, opts ...CaptureOption) (id string) {
 	defer recoverCapture(&id)
-	return captureException(err, currentStack(), mechanism{Type: "generic", Handled: true}, newCaptureConfig(opts))
+	return captureException(err, currentStack().frames(), mechanism{Type: "generic", Handled: true}, newCaptureConfig(opts))
 }
 
 // CaptureMessage sends message as an event. It returns the event id, or ""
@@ -166,7 +175,7 @@ func (m *Monitor) CaptureException(err error, opts ...CaptureOption) (id string)
 	defer recoverCapture(&id)
 	cfg := newCaptureConfig(opts)
 	cfg.monitor, cfg.env = m.Key, m.env
-	return captureException(err, currentStack(), mechanism{Type: "generic", Handled: true}, cfg)
+	return captureException(err, currentStack().frames(), mechanism{Type: "generic", Handled: true}, cfg)
 }
 
 // CaptureMessage sends message as an event bound to this monitor and its
@@ -186,19 +195,19 @@ func recoverCapture(id *string) {
 	}
 }
 
-func captureException(err error, stack callStack, mech mechanism, cfg captureConfig) string {
-	id, _ := captureExceptionTracked(err, stack, mech, cfg)
+func captureException(err error, frames []frame, mech mechanism, cfg captureConfig) string {
+	id, _ := captureExceptionTracked(err, frames, mech, cfg)
 	return id
 }
 
 // captureExceptionTracked is captureException that also returns a channel
 // closed once the event was sent or dropped, or nil when nothing was queued.
-func captureExceptionTracked(err error, stack callStack, mech mechanism, cfg captureConfig) (string, <-chan struct{}) {
+func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg captureConfig) (string, <-chan struct{}) {
 	if err == nil {
 		return "", nil
 	}
 	ev := newEvent(cfg, LevelError)
-	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, stack.frames())}
+	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, frames)}
 	id, done := submitEvent(ev)
 	if id != "" {
 		markCaptured(err)
@@ -214,7 +223,7 @@ func captureMessage(message string, cfg captureConfig) string {
 }
 
 func submitEvent(ev *event) (string, <-chan struct{}) {
-	if ev.EventID == "" {
+	if ev.EventID == "" || writingSDKLog() {
 		return "", nil
 	}
 	done, ok := ingest.submitTracked(ev)

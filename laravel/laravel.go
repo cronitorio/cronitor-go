@@ -15,11 +15,12 @@ import (
 //
 //	laravel.New(laravel.Options{Errors: web.Errors{Report: cronitorlaravel.Report}})
 //
-// A recovered panic is sent as an unhandled fatal event whose stack starts
-// where the handler panicked; an error a handler returned with web.Fail is
-// sent as a handled error. During a request the event carries the request
-// and the route ("POST /orders/{id}") as the transaction, and the scope of
-// cronitor.Middleware when the app is wrapped in it.
+// A recovered panic, in a handler or in background work, is sent as an
+// unhandled fatal event whose stack starts where it panicked; an error a
+// handler returned with web.Fail is sent as a handled error. During a
+// request the event carries the request and the route ("POST /orders/{id}")
+// as the transaction. Wrap the app in cronitor.Middleware so that the user,
+// tags and breadcrumbs a handler sets stay with its request.
 func Report(ctx context.Context, err error) {
 	opts := []cronitor.CaptureOption{cronitor.WithContext(ctx)}
 	if r, ok := ctx.(*web.Request); ok {
@@ -35,7 +36,7 @@ func Report(ctx context.Context, err error) {
 	}
 	var panicked *web.PanicError
 	if errors.As(err, &panicked) {
-		cronitor.CapturePanic(panicked.Value, opts...)
+		cronitor.CapturePanic(panicked.Value, append(opts, cronitor.WithStackTrace(panicked.Stack))...)
 		return
 	}
 	cronitor.CaptureException(err, opts...)

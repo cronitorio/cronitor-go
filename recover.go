@@ -3,6 +3,7 @@ package cronitor
 import (
 	"context"
 	"net/http"
+	"runtime"
 	"time"
 )
 
@@ -29,11 +30,12 @@ func RecoverWithContext(ctx context.Context, opts ...CaptureOption) {
 
 // RecoverAndRepanic captures a panic like Recover, waits up to 2 seconds for
 // the event to be sent, and panics again with the same value, so the program
-// behaves as if it was not there. Defer it directly.
+// behaves as if it was not there. Defer it directly. A panic it raises again
+// is not captured a second time by an outer Recover or RecoverAndRepanic.
 func RecoverAndRepanic(opts ...CaptureOption) {
 	if value := recover(); value != nil {
 		capturePanic(value, true, newCaptureConfig(opts))
-		panic(value)
+		repanic(value)
 	}
 }
 
@@ -42,7 +44,7 @@ func RecoverAndRepanic(opts ...CaptureOption) {
 func RecoverAndRepanicWithContext(ctx context.Context, opts ...CaptureOption) {
 	if value := recover(); value != nil {
 		capturePanic(value, true, newCaptureConfig(append(opts, WithContext(ctx))))
-		panic(value)
+		repanic(value)
 	}
 }
 
@@ -88,12 +90,35 @@ func capturePanic(value any, wait bool, cfg captureConfig) {
 	}
 }
 
+func repanic(value any) {
+	panic(value)
+}
+
 func capturePanicTracked(value any, cfg captureConfig) (string, <-chan struct{}) {
 	if value == http.ErrAbortHandler {
+		return "", nil
+	}
+	all := currentStack().runtimeFrames()
+	if raisedAgain(all) {
 		return "", nil
 	}
 	if cfg.level == "" {
 		cfg.level = LevelFatal
 	}
-	return captureExceptionTracked(panicAsError(value), currentStack(), mechanism{Type: "panic", Handled: false}, cfg)
+	frames := panicFrames(all)
+	if panicSite(all) < 0 && len(cfg.panicStack) > 0 {
+		if parsed := parseGoroutineTrace(cfg.panicStack); len(parsed) > 0 {
+			frames = panicFrames(parsed)
+		}
+	}
+	return captureExceptionTracked(panicAsError(value), frames, mechanism{Type: "panic", Handled: false}, cfg)
+}
+
+// panicFrames is the stack of all, newest first, from where the panic being
+// recovered was raised, or all of it when no panic is unwinding.
+func panicFrames(all []runtime.Frame) []frame {
+	if site := panicSite(all); site >= 0 {
+		all = all[site:]
+	}
+	return toFrames(all)
 }

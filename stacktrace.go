@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 )
 
@@ -76,23 +77,54 @@ func (s callStack) each(visit func(runtime.Frame)) {
 	}
 }
 
-// frames returns the stack oldest call first, without the frames of this
-// SDK and its integrations and without the frames of package runtime. A
-// stack taken while a panic unwinds starts where the first panic happened.
-// A stack deeper than maxFrames keeps both ends.
-func (s callStack) frames() []frame {
+// runtimeFrames returns the functions on the stack, newest first.
+func (s callStack) runtimeFrames() []runtime.Frame {
 	var all []runtime.Frame
 	s.each(func(fr runtime.Frame) { all = append(all, fr) })
-	for i := len(all) - 1; i >= 0; i-- {
+	return all
+}
+
+// frames returns the stack oldest call first; see toFrames.
+func (s callStack) frames() []frame {
+	return toFrames(s.runtimeFrames())
+}
+
+// panicSite is the index in all, newest first, of the function that raised
+// the panic being recovered: the caller of the newest runtime.gopanic that
+// this SDK did not raise again. It is -1 when no panic is unwinding.
+func panicSite(all []runtime.Frame) int {
+	for i := 0; i+1 < len(all); i++ {
+		if all[i].Function != "runtime.gopanic" || isOwnFrame(all[i+1]) {
+			continue
+		}
+		return i + 1
+	}
+	return -1
+}
+
+// raisedAgain reports whether the panic being recovered was raised again by
+// RecoverAndRepanic, which already captured it.
+func raisedAgain(all []runtime.Frame) bool {
+	for i := 0; i+1 < len(all); i++ {
 		if all[i].Function == "runtime.gopanic" {
-			all = all[i+1:]
-			break
+			return all[i+1].Function == ownPackage+".repanic"
 		}
 	}
+	return false
+}
+
+func isOwnFrame(fr runtime.Frame) bool {
+	pkg, _ := splitFunction(fr.Function)
+	return isOwnPackage(pkg) && !strings.HasSuffix(fr.File, "_test.go")
+}
+
+// toFrames converts functions, newest first, to frames oldest first, without
+// the frames of this SDK and its integrations and without the frames of
+// package runtime. A stack deeper than maxFrames keeps both ends.
+func toFrames(all []runtime.Frame) []frame {
 	var kept []runtime.Frame
 	for _, fr := range all {
-		pkg, _ := splitFunction(fr.Function)
-		if pkg == "runtime" || (isOwnPackage(pkg) && !strings.HasSuffix(fr.File, "_test.go")) {
+		if pkg, _ := splitFunction(fr.Function); pkg == "runtime" || isOwnFrame(fr) {
 			continue
 		}
 		kept = append(kept, fr)
@@ -162,6 +194,43 @@ func errorStack(err error) (stack callStack) {
 		stack[i] = uintptr(pcs.Index(i).Uint())
 	}
 	return stack
+}
+
+// parseGoroutineTrace reads a goroutine's stack trace as runtime/debug.Stack
+// formats it into functions, newest first. The goroutine that created it is
+// left out.
+func parseGoroutineTrace(trace []byte) []runtime.Frame {
+	lines := strings.Split(string(trace), "\n")
+	var out []runtime.Frame
+	for i := 0; i+1 < len(lines); i++ {
+		function, location := lines[i], lines[i+1]
+		if strings.HasPrefix(function, "created by ") {
+			break
+		}
+		if function == "" || strings.HasPrefix(function, "\t") || strings.HasPrefix(function, "goroutine ") || !strings.HasPrefix(location, "\t") {
+			continue
+		}
+		if strings.HasSuffix(function, ")") {
+			if open := strings.LastIndex(function, "("); open > 0 {
+				function = function[:open]
+			}
+		}
+		if function == "panic" {
+			function = "runtime.gopanic"
+		}
+		location, _, _ = strings.Cut(strings.TrimPrefix(location, "\t"), " +0x")
+		colon := strings.LastIndex(location, ":")
+		if colon < 0 {
+			continue
+		}
+		line, err := strconv.Atoi(location[colon+1:])
+		if err != nil {
+			continue
+		}
+		out = append(out, runtime.Frame{Function: function, File: location[:colon], Line: line})
+		i++
+	}
+	return out
 }
 
 // splitFunction splits a runtime function name such as
