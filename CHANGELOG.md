@@ -18,7 +18,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - An error with a `StackTrace()` or `Callers()` method returning program counters is sent with that stack, which changes the grouping of such errors.
-- Request headers and cookies are dropped from an event over 900 KB before its frames are cut.
+- An event is trimmed to 200 KB, not 900 KB: Cronitor stores 256 KB of an event and cuts a larger one in its own order. Request headers and cookies are dropped before the frames are cut, and the source line of each frame after it.
 - A panicking `Job` sends its event with level `fatal`. The panic it raises again is not sent a second time by a `RecoverAndRepanic`, `Middleware`, integration or `Go` around the job.
 
 ## 2.0.1
