@@ -70,7 +70,7 @@ func TestPanicIsUnhandledWithRequest(t *testing.T) {
 	if top := frames[len(frames)-1].(map[string]any); top["function"] != "TestPanicIsUnhandledWithRequest.func1.1" {
 		t.Errorf("top frame %v", top["function"])
 	}
-	if ev["transaction"] != "GET /api/orders/{id}" || req["method"] != "GET" || req["query_string"] != "x=1" {
+	if ev["transaction"] != "GET /api/orders/{id}" || req["method"] != "GET" || req["query_string"] != "x=[Filtered]" {
 		t.Errorf("transaction %v request %v", ev["transaction"], req)
 	}
 	if ev["user"].(map[string]any)["id"] != "u_1" {
@@ -131,7 +131,7 @@ func TestCaptureInAHandlerHasTheRoute(t *testing.T) {
 	}
 	for i, ev := range events {
 		req, _ := ev["request"].(map[string]any)
-		if ev["transaction"] != "GET /api/orders/{id}" || req["query_string"] != "x=1" {
+		if ev["transaction"] != "GET /api/orders/{id}" || req["query_string"] != "x=[Filtered]" {
 			t.Errorf("event %d: transaction %v request %v", i, ev["transaction"], req)
 		}
 		if tags, _ := ev["tags"].(map[string]any); tags["order"] != "7" {
@@ -169,7 +169,7 @@ func TestMiddlewareAloneGivesTheRequestItsScope(t *testing.T) {
 	for i, ev := range events {
 		req, _ := ev["request"].(map[string]any)
 		user, _ := ev["user"].(map[string]any)
-		if ev["transaction"] != "GET /api/orders/{id}" || req["query_string"] != "x=1" || user["id"] != "u_1" {
+		if ev["transaction"] != "GET /api/orders/{id}" || req["query_string"] != "x=[Filtered]" || user["id"] != "u_1" {
 			t.Errorf("event %d: transaction %v request %v user %v", i, ev["transaction"], req, user)
 		}
 	}
@@ -276,6 +276,25 @@ func TestReportDoesNotWarnWithTheMiddleware(t *testing.T) {
 		}
 		if logged.Len() != 0 {
 			t.Errorf("%s: logged %q", name, logged.String())
+		}
+	}
+}
+
+// The values of a query are personal data: a search, an e-mail address.
+// They are sent only with SendDefaultPII; the names are always sent.
+func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
+	defer func() { cronitor.SendDefaultPII = false }()
+	for i, want := range []string{"email=[Filtered]&page=[Filtered]&flag", "email=ada%40example.test&page=2&flag"} {
+		sink := cronitortest.NewServer(t)
+		cronitor.SendDefaultPII = i == 1
+		serveOrders(t, cronitor.Middleware, func(m *laravel.Middleware, _ *config.Config) { m.API.Append(cronitorlaravel.Middleware{}) },
+			"/api/orders/7?email=ada%40example.test&page=2&flag")
+		events := sink.Events(t)
+		if len(events) != 1 {
+			t.Fatalf("got %d events", len(events))
+		}
+		if req, _ := events[0]["request"].(map[string]any); req["query_string"] != want {
+			t.Errorf("SendDefaultPII %v: query string %v, want %v", cronitor.SendDefaultPII, req["query_string"], want)
 		}
 	}
 }

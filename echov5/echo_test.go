@@ -42,7 +42,7 @@ func TestPanicIsUnhandledWithRequest(t *testing.T) {
 	if mech["type"] != "panic" || mech["handled"] != false || ev["level"] != "fatal" {
 		t.Errorf("mechanism %v level %v", mech, ev["level"])
 	}
-	if ev["transaction"] != "GET /orders/:id" || req["method"] != "GET" || req["url"] != "http://example.com/orders/7" || req["query_string"] != "x=1" {
+	if ev["transaction"] != "GET /orders/:id" || req["method"] != "GET" || req["url"] != "http://example.com/orders/7" || req["query_string"] != "x=[Filtered]" {
 		t.Errorf("transaction %v request %v", ev["transaction"], req)
 	}
 	if ev["user"].(map[string]any)["id"] != "u_1" {
@@ -93,7 +93,7 @@ func TestMessageInARequestHasTheRequestAndItsScope(t *testing.T) {
 		if message["formatted"] != "slow order "+id || ev["level"] != "warning" {
 			t.Errorf("event %d: message %v level %v", i, ev["message"], ev["level"])
 		}
-		if ev["transaction"] != "GET /orders/:id" || sent["method"] != "GET" || sent["url"] != "http://example.com/orders/"+id || sent["query_string"] != "x=1" {
+		if ev["transaction"] != "GET /orders/:id" || sent["method"] != "GET" || sent["url"] != "http://example.com/orders/"+id || sent["query_string"] != "x=[Filtered]" {
 			t.Errorf("event %d: transaction %v request %v", i, ev["transaction"], sent)
 		}
 		// No error, and neither the cookie nor an address of the client:
@@ -129,6 +129,31 @@ func TestHandlerIsAFunctionOfThisPackage(t *testing.T) {
 	for _, name := range names {
 		if !strings.HasPrefix(name, "github.com/cronitorio/cronitor-go/echov5.") {
 			t.Errorf("the handler is %s, not a function of this package", name)
+		}
+	}
+}
+
+// The values of a query are personal data: a search, an e-mail address.
+// They are sent only with SendDefaultPII; the names are always sent.
+func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	e := echo.New()
+	e.Use(middleware.Recover(), cronitorechov5.New())
+	e.GET("/search", func(c *echo.Context) error {
+		cronitor.CaptureMessage("searched")
+		return c.NoContent(http.StatusNoContent)
+	})
+	defer func() { cronitor.SendDefaultPII = false }()
+	for i, want := range []string{"email=[Filtered]&page=[Filtered]&flag", "email=ada%40example.test&page=2&flag"} {
+		cronitor.SendDefaultPII = i == 1
+		e.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/search?email=ada%40example.test&page=2&flag", nil))
+		events := sink.Events(t)
+		if len(events) != i+1 {
+			t.Fatalf("got %d events after request %d", len(events), i+1)
+		}
+		req, _ := events[i]["request"].(map[string]any)
+		if req["query_string"] != want || req["url"] != "http://example.com/search" {
+			t.Errorf("SendDefaultPII %v: url %v query string %v, want %v", cronitor.SendDefaultPII, req["url"], req["query_string"], want)
 		}
 	}
 }

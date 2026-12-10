@@ -58,8 +58,8 @@ func TestRequestCarriesNoPersonalDataByDefault(t *testing.T) {
 	if req["cookies"] != nil || req["env"] != nil || headers["Cookie"] != nil || headers["X-Forwarded-For"] != nil {
 		t.Errorf("personal data sent: %v", req)
 	}
-	if headers["Authorization"] != filtered || req["query_string"] != "expand=items&token="+filtered {
-		t.Errorf("credentials sent: %v", req)
+	if headers["Authorization"] != filtered || req["query_string"] != "expand="+filtered+"&token="+filtered {
+		t.Errorf("credentials or query values sent: %v", req)
 	}
 	if _, ok := ev["user"].(map[string]any)["ip_address"]; ok {
 		t.Errorf("user address sent: %v", ev["user"])
@@ -69,7 +69,8 @@ func TestRequestCarriesNoPersonalDataByDefault(t *testing.T) {
 	defer func() { SendDefaultPII = false }()
 	ev, _ = servePanic(t)
 	req = ev["request"].(map[string]any)
-	if req["cookies"] != "session="+filtered+"; theme=dark" || req["env"].(map[string]any)["REMOTE_ADDR"] != "192.0.2.1" {
+	if req["cookies"] != "session="+filtered+"; theme=dark" || req["env"].(map[string]any)["REMOTE_ADDR"] != "192.0.2.1" ||
+		req["query_string"] != "expand=items&token="+filtered {
 		t.Errorf("SendDefaultPII request %v", req)
 	}
 	if ev["user"].(map[string]any)["ip_address"] != "192.0.2.1" {
@@ -114,7 +115,7 @@ func TestMessageInARequestHasTheRequestAndItsScope(t *testing.T) {
 		if message["formatted"] != "slow order "+id || ev["level"] != "warning" {
 			t.Errorf("event %d: message %v level %v", i, ev["message"], ev["level"])
 		}
-		if sent["method"] != "GET" || sent["url"] != "http://example.com/orders/"+id || sent["query_string"] != "x=1" {
+		if sent["method"] != "GET" || sent["url"] != "http://example.com/orders/"+id || sent["query_string"] != "x="+filtered {
 			t.Errorf("event %d: request %v", i, sent)
 		}
 		if requestPattern(routed) != "" && ev["transaction"] != "GET /orders/" {
@@ -200,6 +201,10 @@ func TestClientAddressHeadersAreSentOnlyWithSendDefaultPII(t *testing.T) {
 }
 
 func TestRefererIsFilteredLikeTheRequestURL(t *testing.T) {
+	// With SendDefaultPII the values of a query are sent, but for those
+	// of credentials.
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
 	for referer, want := range map[string]string{
 		"https://app.example.com/reset?token=reset-secret-1&step=2": "https://app.example.com/reset?token=" + filtered + "&step=2",
 		"https://ada:hunter2@app.example.com/orders?page=2#top":     "https://app.example.com/orders?page=2#top",
@@ -227,6 +232,10 @@ func requestWithQuery(t *testing.T, target string) map[string]any {
 // named. "code" is one only in a query string: the authorization code of an
 // OAuth redirect.
 func TestOneTimeCodesAreFilteredByName(t *testing.T) {
+	// With SendDefaultPII the values of a query are sent, but for those
+	// of credentials.
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
 	sent := requestWithQuery(t, "/cb?code=c-1&otp=o-1&pin=1234&ssn=078-05-1120&user_otp=o-2&PIN-Code=p-2&Code=c-2"+
 		"&zipcode=94110&shipping=fast&status_code=200&spinner=1&email=ada%40example.test&q=term")
 	want := "code=" + filtered + "&otp=" + filtered + "&pin=" + filtered + "&ssn=" + filtered + "&user_otp=" + filtered +
@@ -251,8 +260,6 @@ func TestOneTimeCodesAreFilteredByName(t *testing.T) {
 		}
 	}
 
-	SendDefaultPII = true
-	defer func() { SendDefaultPII = false }()
 	srv := captureServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
 	req.Header.Set("Cookie", "pin=1234; otp=o-5; theme=dark; shipping=fast")
@@ -267,6 +274,10 @@ func TestOneTimeCodesAreFilteredByName(t *testing.T) {
 // A header is filtered like a URL because of what its value holds, whatever
 // its name: proxies and applications pass URLs in headers of their own.
 func TestHeaderValuesThatHoldAURLAreFilteredLikeTheRequestURL(t *testing.T) {
+	// With SendDefaultPII the values of a query are sent, but for those
+	// of credentials.
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
 	srv := captureServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
 	for name, value := range map[string]string{
@@ -322,11 +333,11 @@ func TestHeaderValuesThatHoldAURLAreFilteredLikeTheRequestURL(t *testing.T) {
 // the request and is not sent.
 func TestFragmentOfTheRequestTargetIsNotSent(t *testing.T) {
 	for target, want := range map[string][2]string{
-		"/boom?x=1#frag-9c1":         {"http://example.com/boom", "x=1"},
+		"/boom?x=1#frag-9c1":         {"http://example.com/boom", "x=" + filtered},
 		"/boom#frag-9c1":             {"http://example.com/boom", ""},
 		"/boom#frag-9c1?x=1":         {"http://example.com/boom", ""},
-		"/a%20b/boom?x=1&y=2#":       {"http://example.com/a%20b/boom", "x=1&y=2"},
-		"/a%20b%23c/boom?x=%23frag2": {"http://example.com/a%20b%23c/boom", "x=%23frag2"},
+		"/a%20b/boom?x=1&y=2#":       {"http://example.com/a%20b/boom", "x=" + filtered + "&y=" + filtered},
+		"/a%20b%23c/boom?x=%23frag2": {"http://example.com/a%20b%23c/boom", "x=" + filtered},
 		"/boom?#frag-9c1":            {"http://example.com/boom", ""},
 	} {
 		srv := captureServer(t)
@@ -349,7 +360,7 @@ func TestFragmentOfTheRequestTargetIsNotSent(t *testing.T) {
 	scope := NewScope()
 	scope.SetRequest(Request{Method: "GET", URL: "http://example.com/boom", QueryString: "x=1#frag-9c1"})
 	CaptureMessage("m", withScope(scope))
-	if sent := onlyEvent(t, srv)["request"].(map[string]any); sent["query_string"] != "x=1" {
+	if sent := onlyEvent(t, srv)["request"].(map[string]any); sent["query_string"] != "x="+filtered {
 		t.Errorf("query string sent as %v", sent["query_string"])
 	}
 }
@@ -394,5 +405,75 @@ func TestHostileRequestIsDescribedInBoundedTime(t *testing.T) {
 	if len(sent.QueryString) > maxValueLength || strings.Contains(sent.QueryString, "long-name-secret") ||
 		!strings.HasPrefix(sent.QueryString, strings.Repeat("a", 300)+"_token="+filtered+"&") {
 		t.Errorf("query string sent as %d bytes: %.400s", len(sent.QueryString), sent.QueryString)
+	}
+}
+
+// The values of a query are what a user typed or what identifies them: a
+// search, an e-mail address, a phone number. Without SendDefaultPII none of
+// them is sent, wherever the SDK sends a query: the request itself and the
+// URLs in its headers. The names stay.
+func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
+	send := func() (map[string]any, string) {
+		srv := captureServer(t)
+		req := httptest.NewRequest(http.MethodGet, "/search?email=ada%40example.test&q=red+shoes&page=2&flag&empty=&token=t-1&code=c-1", nil)
+		req.Header.Set("Referer", "https://app.example.com/reset?email=ada%40example.test&step=2#section")
+		req.Header.Set("X-Original-Uri", "/cb?phone=5551234&flag")
+		req.Header.Set("X-Callback", "https://app.example.com/cb#name=Ada+L&state=s-1")
+		scope := NewScope()
+		scope.SetHTTPRequest(req)
+		CaptureMessage("m", withScope(scope))
+		envelopes := srv.Envelopes(t)
+		if len(envelopes) != 1 {
+			t.Fatalf("got %d events", len(envelopes))
+		}
+		return envelopes[0].Event["request"].(map[string]any), string(envelopes[0].Payload)
+	}
+
+	sent, payload := send()
+	headers := sent["headers"].(map[string]any)
+	if want := "email=" + filtered + "&q=" + filtered + "&page=" + filtered + "&flag&empty=" + filtered + "&token=" + filtered + "&code=" + filtered; sent["query_string"] != want {
+		t.Errorf("query string sent as %v, want %v", sent["query_string"], want)
+	}
+	if sent["url"] != "http://example.com/search" {
+		t.Errorf("url sent as %v", sent["url"])
+	}
+	for name, want := range map[string]string{
+		"Referer":        "https://app.example.com/reset?email=" + filtered + "&step=" + filtered + "#section",
+		"X-Original-Uri": "/cb?phone=" + filtered + "&flag",
+		"X-Callback":     "https://app.example.com/cb#name=" + filtered + "&state=" + filtered,
+	} {
+		if headers[name] != want {
+			t.Errorf("%s sent as %v, want %v", name, headers[name], want)
+		}
+	}
+	// A Request that was built by hand can have its query in the URL.
+	srv := captureServer(t)
+	scope := NewScope()
+	scope.SetRequest(Request{Method: "GET", URL: "http://example.com/search?email=ada%40example.test&flag#q=red+shoes"})
+	CaptureMessage("m", withScope(scope))
+	if got, want := onlyEvent(t, srv)["request"].(map[string]any)["url"], "http://example.com/search?email="+filtered+"&flag#q="+filtered; got != want {
+		t.Errorf("url sent as %v, want %v", got, want)
+	}
+	for _, value := range []string{"ada", "red+shoes", "5551234", "Ada+L", "page=2", "step=2", "t-1", "c-1", "s-1"} {
+		if strings.Contains(payload, value) {
+			t.Errorf("%q was sent without SendDefaultPII: %s", value, payload)
+		}
+	}
+
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
+	sent, _ = send()
+	headers = sent["headers"].(map[string]any)
+	if want := "email=ada%40example.test&q=red+shoes&page=2&flag&empty=&token=" + filtered + "&code=" + filtered; sent["query_string"] != want {
+		t.Errorf("SendDefaultPII: query string sent as %v, want %v", sent["query_string"], want)
+	}
+	for name, want := range map[string]string{
+		"Referer":        "https://app.example.com/reset?email=ada%40example.test&step=2#section",
+		"X-Original-Uri": "/cb?phone=5551234&flag",
+		"X-Callback":     "https://app.example.com/cb#name=Ada+L&state=s-1",
+	} {
+		if headers[name] != want {
+			t.Errorf("SendDefaultPII: %s sent as %v, want %v", name, headers[name], want)
+		}
 	}
 }

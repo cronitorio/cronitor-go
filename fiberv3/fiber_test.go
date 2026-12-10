@@ -45,7 +45,7 @@ func TestPanicIsUnhandledWithRequest(t *testing.T) {
 	if mech["type"] != "panic" || mech["handled"] != false || ev["level"] != "fatal" {
 		t.Errorf("mechanism %v level %v", mech, ev["level"])
 	}
-	if ev["transaction"] != "GET /orders/:id" || req["method"] != "GET" || req["url"] != "http://example.com/orders/7" || req["query_string"] != "x=1" {
+	if ev["transaction"] != "GET /orders/:id" || req["method"] != "GET" || req["url"] != "http://example.com/orders/7" || req["query_string"] != "x=[Filtered]" {
 		t.Errorf("transaction %v request %v", ev["transaction"], req)
 	}
 	if ev["user"].(map[string]any)["id"] != "u_1" {
@@ -100,6 +100,35 @@ func TestHandlerIsAFunctionOfThisPackage(t *testing.T) {
 	for _, name := range names {
 		if !strings.HasPrefix(name, "github.com/cronitorio/cronitor-go/fiberv3.") {
 			t.Errorf("the handler is %s, not a function of this package", name)
+		}
+	}
+}
+
+// The values of a query are personal data: a search, an e-mail address.
+// They are sent only with SendDefaultPII; the names are always sent.
+func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	app := fiber.New()
+	app.Use(recover.New(), cronitorfiberv3.New())
+	app.Get("/search", func(c fiber.Ctx) error {
+		cronitor.CaptureMessage("searched", cronitor.WithContext(c.Context()))
+		return c.SendStatus(http.StatusNoContent)
+	})
+	defer func() { cronitor.SendDefaultPII = false }()
+	for i, want := range []string{"email=[Filtered]&page=[Filtered]&flag", "email=ada%40example.test&page=2&flag"} {
+		cronitor.SendDefaultPII = i == 1
+		res, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?email=ada%40example.test&page=2&flag", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, res.Body)
+		events := sink.Events(t)
+		if len(events) != i+1 {
+			t.Fatalf("got %d events after request %d", len(events), i+1)
+		}
+		req, _ := events[i]["request"].(map[string]any)
+		if req["query_string"] != want || req["url"] != "http://example.com/search" {
+			t.Errorf("SendDefaultPII %v: url %v query string %v, want %v", cronitor.SendDefaultPII, req["url"], req["query_string"], want)
 		}
 	}
 }

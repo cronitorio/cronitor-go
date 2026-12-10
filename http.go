@@ -10,10 +10,12 @@ import (
 )
 
 // SendDefaultPII controls whether events carry personal data that the SDK
-// collects on its own: request cookies, the client address and the
-// forwarding headers that hold it. Data you set yourself, such as SetUser,
-// is always sent. Credentials in headers, cookies and query strings are
-// filtered either way.
+// collects on its own: request cookies, the client address, the forwarding
+// headers that hold it, and the values of query parameters, in the query
+// string of the request and in the URLs its headers hold. Without it a
+// query is sent as its names: "email=[Filtered]&page=[Filtered]". Data you
+// set yourself, such as SetUser, is always sent. Credentials in headers,
+// cookies and query strings are filtered either way.
 var SendDefaultPII = false
 
 const filtered = "[Filtered]"
@@ -22,7 +24,9 @@ const filtered = "[Filtered]"
 type Request struct {
 	Method string
 	// URL is the scheme, host and path, without the query string.
-	URL         string
+	URL string
+	// QueryString is the query as the client wrote it. Its values are
+	// sent only when SendDefaultPII is true; see SendDefaultPII.
 	QueryString string
 	Headers     http.Header
 	// RemoteAddr is the client address, sent only when SendDefaultPII is
@@ -203,7 +207,7 @@ func newRequestPayload(req *Request) *requestPayload {
 	// Each value is cut to the length it is sent with before it is
 	// filtered, and again after it: a filter never reads more than that.
 	out := &requestPayload{
-		URL:         truncate(stripUserinfo(truncate(req.URL, maxValueLength)), maxValueLength),
+		URL:         truncate(filterURL(truncate(req.URL, maxValueLength)), maxValueLength),
 		Method:      truncate(req.Method, maxFieldLength),
 		QueryString: truncate(filterQuery(truncate(query, maxValueLength)), maxValueLength),
 	}
@@ -314,9 +318,9 @@ func replaceUserinfo(raw, replacement string, schemeRelative bool) string {
 	return out.String()
 }
 
-// filterURL is a URL from a header value, such as Referer, filtered like
-// the URL of the request itself: without userinfo, and with the values of
-// credential parameters replaced in its query and its fragment.
+// filterURL is a URL, of the request or from a header value such as
+// Referer, without userinfo and with its query and its fragment filtered
+// like the query string of the request; see filterQuery.
 func filterURL(raw string) string {
 	rest, fragment, hasFragment := strings.Cut(raw, "#")
 	base, query, hasQuery := strings.Cut(rest, "?")
@@ -330,8 +334,10 @@ func filterURL(raw string) string {
 	return out
 }
 
-// filterQuery replaces the values of credential parameters, keeping the
-// order and encoding of the rest.
+// filterQuery replaces the values of the parameters of a query, keeping
+// their names, their order and their encoding: every value without
+// SendDefaultPII, and with it the values of credential parameters. A
+// parameter that has no "=" stays as it is.
 func filterQuery(raw string) string {
 	if raw == "" {
 		return ""
@@ -343,12 +349,12 @@ func filterQuery(raw string) string {
 			continue
 		}
 		decoded := name
-		if len(name) <= maxFieldLength {
+		if SendDefaultPII && len(name) <= maxFieldLength {
 			if unescaped, err := url.QueryUnescape(name); err == nil {
 				decoded = unescaped
 			}
 		}
-		if isSensitiveQueryName(decoded) {
+		if !SendDefaultPII || isSensitiveQueryName(decoded) {
 			parts[i] = name + "=" + filtered
 		}
 	}
