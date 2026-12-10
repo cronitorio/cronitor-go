@@ -57,7 +57,7 @@ sendInvoicesJob := cronitor.NewJob("send-invoices", sendInvoices)
 sendInvoicesJob() // pings run, then complete or fail
 ```
 
-Options: `cronitor.WithJobEnv("staging")` sends the pings with a specific environment, `cronitor.WithLogOutput(false)` stops the function's return value being sent as the message of the `complete` event, and `cronitor.WithCaptureExceptions(false)` stops a failure being sent as an error event (see [Error Tracking](#errors-inside-cronitorjob)).
+Options: `cronitor.WithJobEnv("staging")` sends the pings with a specific environment, `cronitor.WithLogOutput(false)` stops the function's return value being sent as the message of the `complete` event, and `cronitor.WithCaptureExceptions(false)` stops a failure being sent as an error event (see [Error Tracking](#errors-inside-cronitorjob)). The `fail` ping carries the text of the panic or the error, and the `complete` ping the return value; in these messages, as in every ping message, credentials (the token after `Bearer` or `Basic`, the userinfo of a URL, `token=...` and other values named like a credential) are replaced with `[Filtered]`.
 
 #### You can provide monitor attributes that will be synced when your app starts
 

@@ -33,6 +33,9 @@ type PingOptions struct {
 	// State is one of StateRun, StateComplete, StateFail or StateOK.
 	State State
 	// Message is displayed in alerts and in the monitor activity panel.
+	// Credentials in it (the token after "Bearer" or "Basic", the userinfo
+	// of a URL, name=value with the name of a credential) are sent as
+	// "[Filtered]", as in the text of an error event.
 	Message string
 	// Series correlates run/complete/fail pings of the same job invocation.
 	Series string
@@ -191,7 +194,9 @@ func (m *Monitor) pingParams(opts PingOptions) url.Values {
 		params.Set("state", string(opts.State))
 	}
 	if opts.Message != "" {
-		params.Set("message", opts.Message)
+		// The job helpers build the message from a panic, an error or a
+		// return value: credentials in it are scrubbed as in event text.
+		params.Set("message", scrubText(opts.Message))
 	}
 	if opts.Series != "" {
 		params.Set("series", opts.Series)
