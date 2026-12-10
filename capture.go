@@ -218,7 +218,7 @@ func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg capt
 
 func captureMessage(message string, cfg captureConfig) string {
 	ev := newEvent(cfg, LevelInfo)
-	ev.Message = &eventMessage{Formatted: truncate(message, maxValueLength)}
+	ev.Message = &eventMessage{Formatted: scrubbed(message, maxValueLength)}
 	id, _ := submitEvent(ev)
 	return id
 }
@@ -350,7 +350,7 @@ func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue
 		}
 		value := exceptionValue{
 			Type:      truncate(typ, maxTypeLength),
-			Value:     truncate(errorText(chain[i]), maxValueLength),
+			Value:     scrubbed(errorText(chain[i]), maxValueLength),
 			Module:    module,
 			Mechanism: mech,
 		}

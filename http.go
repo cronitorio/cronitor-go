@@ -263,16 +263,17 @@ func holdsURL(value string) bool {
 // reads raw as text, so it also works on a URL that does not parse and on
 // URLs inside other text.
 func stripUserinfo(raw string) string {
-	return replaceUserinfo(raw, "")
+	return replaceUserinfo(raw, "", true)
 }
 
 // replaceUserinfo puts replacement in the place of "userinfo@" in every URL
-// in raw. It reads each byte of raw once.
-func replaceUserinfo(raw, replacement string) string {
+// in raw. A URL starts at "://" and, with schemeRelative, at a leading
+// "//". It reads each byte of raw once.
+func replaceUserinfo(raw, replacement string, schemeRelative bool) string {
 	var out strings.Builder
 	rest := raw
 	start := 0
-	if strings.HasPrefix(rest, "//") {
+	if schemeRelative && strings.HasPrefix(rest, "//") {
 		start = 2
 	} else if i := strings.Index(rest, "://"); i >= 0 {
 		start = i + 3

@@ -130,7 +130,7 @@ func (s *Scope) AddBreadcrumb(b Breadcrumb) {
 		Timestamp: formatTimestamp(at),
 		Type:      truncate(b.Type, maxFieldLength),
 		Category:  truncate(b.Category, maxFieldLength),
-		Message:   truncate(b.Message, maxValueLength),
+		Message:   scrubbed(b.Message, maxValueLength),
 		Data:      safeExtra(b.Data),
 		at:        at,
 	}
