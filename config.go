@@ -42,14 +42,13 @@ var (
 	// is treated the same.
 	//
 	// A request that gets no HTTP response from the first host is sent to
-	// the next: https://ingest.monitor.io, https://cronitor.link and, for
-	// pings only, https://cronitor.io; for EU accounts
-	// https://eu.ingest.monitor.io, then https://eu.cronitor.link. Each host
-	// gets the request once, so it fails after at most IngestTimeout for
-	// each. When a later host answers, requests go to it first for 5
-	// minutes, and to the others when it does not answer. Any other
-	// IngestURL, such as a proxy, is the only host a request is sent to, and
-	// a connection error is retried on it.
+	// the next: https://ingest.monitor.io, https://cronitor.link, then
+	// https://monitor.io; for EU accounts https://eu.ingest.monitor.io,
+	// then https://eu.cronitor.link. Each host gets the request once, so it
+	// fails after at most IngestTimeout for each. When a later host answers,
+	// requests go to it first for 5 minutes, and to the others when it does
+	// not answer. Any other IngestURL, such as a proxy, is the only host a
+	// request is sent to, and a connection error is retried on it.
 	IngestURL = DefaultIngestURL
 	// IngestTimeout applies to every telemetry ping and every error event
 	// (CRONITOR_INGEST_TIMEOUT, in seconds). Defaults to 5 seconds; a value

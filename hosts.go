@@ -7,29 +7,23 @@ import (
 	"time"
 )
 
-// Cronitor's ingest hosts, in the order a request tries them. cronitor.io
-// takes pings but not error events. A request never leaves its region.
+// Cronitor's ingest hosts, in the order a ping or an error event tries
+// them. A request never leaves its region.
 var (
-	usPingHosts  = []string{DefaultIngestURL, "https://cronitor.link", "https://cronitor.io"}
-	usErrorHosts = []string{DefaultIngestURL, "https://cronitor.link"}
-	euHosts      = []string{"https://eu.ingest.monitor.io", "https://eu.cronitor.link"}
+	usHosts = []string{DefaultIngestURL, "https://cronitor.link", "https://monitor.io"}
+	euHosts = []string{"https://eu.ingest.monitor.io", "https://eu.cronitor.link"}
 )
 
-// pingHosts returns the base URLs a ping is sent to, in order. base is
-// IngestURL as ingestBaseURL gives it.
-func pingHosts(base string) []string { return hostsFor(base, base, usPingHosts) }
-
-// errorHosts is pingHosts for error events. own is the base URL that
-// ingestCredentialsFor built from base.
-func errorHosts(base, own string) []string { return hostsFor(base, own, usErrorHosts) }
-
-// hostsFor returns us or euHosts when base is one of Cronitor's ingest hosts
-// of that region. Any other URL, such as a proxy or a test server, has no
-// other host: own alone is returned.
-func hostsFor(base, own string, us []string) []string {
+// hostsFor returns the base URLs a ping or an error event is sent to, in
+// order. base is IngestURL as ingestBaseURL gives it: when it is one of the
+// first two hosts of a region, the hosts of that region are returned. Any
+// other URL, such as a proxy or a test server, has no other host: own alone
+// is returned. own is base for a ping, and for an error event the base URL
+// that ingestCredentialsFor built from it.
+func hostsFor(base, own string) []string {
 	switch strings.ToLower(base) {
-	case usPingHosts[0], usPingHosts[1]:
-		return us
+	case usHosts[0], usHosts[1]:
+		return usHosts
 	case euHosts[0], euHosts[1]:
 		return euHosts
 	}

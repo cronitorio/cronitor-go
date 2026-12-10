@@ -55,7 +55,7 @@ func basesOf(urls []string) []string {
 }
 
 func TestPingFallsBackAndRemembersTheHostThatAnswered(t *testing.T) {
-	const first, second, third = "https://ingest.monitor.io", "https://cronitor.link", "https://cronitor.io"
+	const first, second, third = "https://ingest.monitor.io", "https://cronitor.link", "https://monitor.io"
 	status := map[string]int{third: 200}
 	requested := fakeNetwork(t, status)
 	APIKey = fakeAPIKey
@@ -107,7 +107,7 @@ func TestPingFallsBackAndRemembersTheHostThatAnswered(t *testing.T) {
 }
 
 func TestPingDoesNotFallBackFromAnHTTPError(t *testing.T) {
-	requested := fakeNetwork(t, map[string]int{"https://ingest.monitor.io": 500, "https://cronitor.link": 200, "https://cronitor.io": 200})
+	requested := fakeNetwork(t, map[string]int{"https://ingest.monitor.io": 500, "https://cronitor.link": 200, "https://monitor.io": 200})
 	APIKey = fakeAPIKey
 
 	err := NewMonitor(fakeKey).Ping(PingOptions{})
@@ -125,13 +125,14 @@ func TestPingDoesNotFallBackFromAnHTTPError(t *testing.T) {
 func TestIngestURLDecidesTheHosts(t *testing.T) {
 	// A host of a list gets one request. A host that is alone gets the
 	// request and its three retries.
-	const proxy, plain = "https://proxy.example.com", "http://ingest.monitor.io"
+	const proxy, plain, third = "https://proxy.example.com", "http://ingest.monitor.io", "https://monitor.io"
 	eu := []string{"https://eu.ingest.monitor.io", "https://eu.cronitor.link"}
 	for ingestURL, want := range map[string][]string{
 		"https://eu.ingest.monitor.io": eu,
 		"EU.Cronitor.Link/":            eu,
 		proxy:                          {proxy, proxy, proxy, proxy},
 		plain:                          {plain, plain, plain, plain},
+		third:                          {third, third, third, third},
 	} {
 		requested := fakeNetwork(t, nil)
 		APIKey = fakeAPIKey
@@ -146,7 +147,7 @@ func TestIngestURLDecidesTheHosts(t *testing.T) {
 	}
 }
 
-func TestErrorEventFallsBackButNotToCronitorIO(t *testing.T) {
+func TestErrorEventFallsBackThroughTheHostsOfAPing(t *testing.T) {
 	requested := fakeNetwork(t, nil)
 	logs := captureLog(t)
 	IngestKey = fakeIngestKey
@@ -155,11 +156,11 @@ func TestErrorEventFallsBackButNotToCronitorIO(t *testing.T) {
 	if !Flush(5 * time.Second) {
 		t.Fatal("the event was not sent within 5 seconds")
 	}
-	want := []string{"https://ingest.monitor.io/e", "https://cronitor.link/e"}
+	want := []string{"https://ingest.monitor.io/e", "https://cronitor.link/e", "https://monitor.io/e"}
 	if got := requested(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("want requests to %v, got %v", want, got)
 	}
-	if !strings.Contains(logs.String(), "could not send an error event to cronitor.link:") {
+	if !strings.Contains(logs.String(), "could not send an error event to monitor.io:") {
 		t.Errorf("the log should name the last host tried, got %q", logs.String())
 	}
 }

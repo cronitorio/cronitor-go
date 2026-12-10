@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Pings are sent with `IngestKey` when no API key is set, so the ingest key of an Error App alone sends error events and job pings. An API key, of the package or of the monitor (`WithAPIKey`), is still used first. Monitor sync, `ApplyConfig` and the REST API need an API key as before.
-- A ping or an error event that gets no HTTP response from Cronitor's first ingest host is sent at once to the next one: `https://ingest.monitor.io`, `https://cronitor.link` and, for pings only, `https://cronitor.io`; with an EU `IngestURL`, `https://eu.ingest.monitor.io` then `https://eu.cronitor.link`. When a later host answers, requests go to it first for 5 minutes, and to the others when it does not answer. Any HTTP response ends the search. Any other `IngestURL`, such as a proxy, gets no fallback.
+- A ping or an error event that gets no HTTP response from Cronitor's first ingest host is sent at once to the next one: `https://ingest.monitor.io`, `https://cronitor.link`, then `https://monitor.io`; with an EU `IngestURL`, `https://eu.ingest.monitor.io` then `https://eu.cronitor.link`. When a later host answers, requests go to it first for 5 minutes, and to the others when it does not answer. Any HTTP response ends the search. Any other `IngestURL`, such as a proxy, gets no fallback.
 
 ### Changed
 

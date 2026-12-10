@@ -578,7 +578,7 @@ func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) 
 		return 0, nil, err
 	}
 
-	hosts := errorHosts(item.creds.base, strings.TrimSuffix(item.creds.url, "/e"))
+	hosts := hostsFor(item.creds.base, strings.TrimSuffix(item.creds.url, "/e"))
 	resp, err := sendToHosts(hosts, func(base string, retry bool) (*http.Response, error) {
 		req, err := http.NewRequest(http.MethodPost, base+"/e", bytes.NewReader(body.Bytes()))
 		if err != nil {

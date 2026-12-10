@@ -163,7 +163,8 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	}
 
 	query := m.pingParams(opts).Encode()
-	resp, err := sendToHosts(pingHosts(ingestBaseURL(IngestURL)), func(base string, retry bool) (*http.Response, error) {
+	ingestURL := ingestBaseURL(IngestURL)
+	resp, err := sendToHosts(hostsFor(ingestURL, ingestURL), func(base string, retry bool) (*http.Response, error) {
 		req, err := http.NewRequest(http.MethodGet, m.pingURL(base, key), nil)
 		if err != nil {
 			return nil, err
