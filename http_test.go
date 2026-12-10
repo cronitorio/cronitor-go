@@ -207,8 +207,8 @@ func TestRefererIsFilteredLikeTheRequestURL(t *testing.T) {
 	defer func() { SendDefaultPII = false }()
 	for referer, want := range map[string]string{
 		"https://app.example.com/reset?token=reset-secret-1&step=2": "https://app.example.com/reset?token=" + filtered + "&step=2",
-		"https://ada:hunter2@app.example.com/orders?page=2#top":     "https://app.example.com/orders?page=2#top",
-		"https://app.example.com/reset?api_key=k1#access_token=t1":  "https://app.example.com/reset?api_key=" + filtered + "#access_token=" + filtered,
+		"https://ada:hunter2@app.example.com/orders?page=2#top":     "https://app.example.com/orders?page=2",
+		"https://app.example.com/reset?api_key=k1#access_token=t1":  "https://app.example.com/reset?api_key=" + filtered,
 		"https://app.example.com/orders":                            "https://app.example.com/orders",
 		"android-app://com.example.shop":                            "android-app://com.example.shop",
 	} {
@@ -307,7 +307,7 @@ func TestHeaderValuesThatHoldAURLAreFilteredLikeTheRequestURL(t *testing.T) {
 		"X-Original-Url":    "https://cb.example.test/cb?token=" + filtered + "&page=2",
 		"Origin":            "https://app.example.com",
 		"X-Original-Uri":    "/cb?token=" + filtered + "&page=2",
-		"X-Rewrite-Url":     "/cb?access_token=" + filtered + "#state",
+		"X-Rewrite-Url":     "/cb?access_token=" + filtered,
 		"X-Unparsed":        "https://app.example.com/a%zz@b?api_key=" + filtered,
 		"X-Note":            "see https://app.example.com/orders, then http://db.example.com:5432/",
 		"User-Agent":        "Mozilla/5.0 (compatible; examplebot/2.1; +http://www.example.com/bot.html?v=2)",
@@ -438,9 +438,9 @@ func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
 		t.Errorf("url sent as %v", sent["url"])
 	}
 	for name, want := range map[string]string{
-		"Referer":        "https://app.example.com/reset?email=" + filtered + "&step=" + filtered + "#section",
+		"Referer":        "https://app.example.com/reset?email=" + filtered + "&step=" + filtered,
 		"X-Original-Uri": "/cb?phone=" + filtered + "&flag",
-		"X-Callback":     "https://app.example.com/cb#name=" + filtered + "&state=" + filtered,
+		"X-Callback":     "https://app.example.com/cb",
 	} {
 		if headers[name] != want {
 			t.Errorf("%s sent as %v, want %v", name, headers[name], want)
@@ -451,7 +451,7 @@ func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
 	scope := NewScope()
 	scope.SetRequest(Request{Method: "GET", URL: "http://example.com/search?email=ada%40example.test&flag#q=red+shoes"})
 	CaptureMessage("m", withScope(scope))
-	if got, want := onlyEvent(t, srv)["request"].(map[string]any)["url"], "http://example.com/search?email="+filtered+"&flag#q="+filtered; got != want {
+	if got, want := onlyEvent(t, srv)["request"].(map[string]any)["url"], "http://example.com/search?email="+filtered+"&flag"; got != want {
 		t.Errorf("url sent as %v, want %v", got, want)
 	}
 	for _, value := range []string{"ada", "red+shoes", "5551234", "Ada+L", "page=2", "step=2", "t-1", "c-1", "s-1"} {
@@ -468,9 +468,9 @@ func TestQueryValuesAreSentOnlyWithSendDefaultPII(t *testing.T) {
 		t.Errorf("SendDefaultPII: query string sent as %v, want %v", sent["query_string"], want)
 	}
 	for name, want := range map[string]string{
-		"Referer":        "https://app.example.com/reset?email=ada%40example.test&step=2#section",
+		"Referer":        "https://app.example.com/reset?email=ada%40example.test&step=2",
 		"X-Original-Uri": "/cb?phone=5551234&flag",
-		"X-Callback":     "https://app.example.com/cb#name=Ada+L&state=s-1",
+		"X-Callback":     "https://app.example.com/cb",
 	} {
 		if headers[name] != want {
 			t.Errorf("SendDefaultPII: %s sent as %v, want %v", name, headers[name], want)

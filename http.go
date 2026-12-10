@@ -319,17 +319,16 @@ func replaceUserinfo(raw, replacement string, schemeRelative bool) string {
 }
 
 // filterURL is a URL, of the request or from a header value such as
-// Referer, without userinfo and with its query and its fragment filtered
-// like the query string of the request; see filterQuery.
+// Referer, without userinfo, with its query filtered like the query string
+// of the request (see filterQuery), and without its fragment: a fragment is
+// no part of a request, and single-page applications keep tokens and
+// state in it.
 func filterURL(raw string) string {
-	rest, fragment, hasFragment := strings.Cut(raw, "#")
+	rest, _, _ := strings.Cut(raw, "#")
 	base, query, hasQuery := strings.Cut(rest, "?")
 	out := stripUserinfo(base)
 	if hasQuery {
 		out += "?" + stripUserinfo(filterQuery(query))
-	}
-	if hasFragment {
-		out += "#" + stripUserinfo(filterQuery(fragment))
 	}
 	return out
 }
