@@ -571,7 +571,8 @@ func (t *ingestTransport) reportSendFailure(item queuedEvent, message string) {
 }
 
 // postEnvelope posts one gzip-compressed envelope and returns the response
-// status and headers. Redirects are not followed.
+// status and headers. Redirects are not followed. An envelope that
+// Cronitor's first ingest host does not answer is posted to the next one.
 func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) {
 	var body bytes.Buffer
 	zw := gzip.NewWriter(&body)
@@ -580,18 +581,21 @@ func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) 
 		return 0, nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, item.creds.url, bytes.NewReader(body.Bytes()))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-sentry-envelope")
-	req.Header.Set("Content-Encoding", "gzip")
-	req.Header.Set("User-Agent", sdkName)
-	req.Header.Set("X-Sentry-Auth", fmt.Sprintf("Sentry sentry_key=%s, sentry_version=7, sentry_client=%s/%s", item.creds.key, sdkName, Version))
+	hosts := errorHosts(strings.TrimSuffix(item.creds.url, "/e"))
+	resp, err := sendToHosts(hosts, func(base string, last bool) (*http.Response, error) {
+		req, err := http.NewRequest(http.MethodPost, base+"/e", bytes.NewReader(body.Bytes()))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/x-sentry-envelope")
+		req.Header.Set("Content-Encoding", "gzip")
+		req.Header.Set("User-Agent", sdkName)
+		req.Header.Set("X-Sentry-Auth", fmt.Sprintf("Sentry sentry_key=%s, sentry_version=7, sentry_client=%s/%s", item.creds.key, sdkName, Version))
 
-	client := newClient(item.timeout, envelopeRetries, retryBackoff)
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
+		client := ingestClient(item.timeout, envelopeRetries, last)
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return client.Do(req)
+	})
 	if err != nil {
 		return 0, nil, err
 	}

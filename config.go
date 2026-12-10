@@ -13,7 +13,8 @@ import (
 // Package-level settings. Each is initialised from the matching environment
 // variable when the package is loaded and can be overridden in code.
 var (
-	// APIKey authenticates requests to Cronitor (CRONITOR_API_KEY).
+	// APIKey authenticates pings and requests to the REST API
+	// (CRONITOR_API_KEY).
 	APIKey string
 	// APIVersion pins the Monitor API version, sent as the Cronitor-Version
 	// header when set (CRONITOR_API_VERSION).
@@ -29,13 +30,23 @@ var (
 
 	// IngestKey is the ingest key of an Error App (CRONITOR_INGEST_KEY).
 	// CaptureException and CaptureMessage send nothing until it is set. It is
-	// a bare key: a URL or DSN is not accepted.
+	// a bare key: a URL or DSN is not accepted. Pings are sent with it when
+	// no API key is set, so an ingest key alone sends error events and job
+	// pings. Monitor sync and the REST API need APIKey.
 	IngestKey string
 	// IngestURL is the host that telemetry pings and error events are sent
-	// to (CRONITOR_INGEST_URL). Pings go to {IngestURL}/p/{api_key}/{monitor_key}
+	// to (CRONITOR_INGEST_URL). Pings go to {IngestURL}/p/{key}/{monitor_key}
 	// and error events to {IngestURL}/e. A value without a scheme gets
 	// https:// and a path prefix is kept. EU accounts set it to
-	// https://eu.cronitor.link.
+	// https://eu.ingest.monitor.io; https://eu.cronitor.link still works and
+	// is treated the same.
+	//
+	// A request that gets no HTTP response from the first host is sent to
+	// the next: https://ingest.monitor.io, https://cronitor.link and, for
+	// pings only, https://cronitor.io; for EU accounts
+	// https://eu.ingest.monitor.io, then https://eu.cronitor.link. When a
+	// later host answers, requests start at it for 5 minutes. Any other
+	// IngestURL, such as a proxy, is the only host a request is sent to.
 	IngestURL = DefaultIngestURL
 	// IngestTimeout applies to every telemetry ping and every error event
 	// (CRONITOR_INGEST_TIMEOUT, in seconds). Defaults to 5 seconds; a value
@@ -69,7 +80,7 @@ const (
 	DefaultTimeout           = 10 * time.Second
 	DefaultIngestTimeout     = 5 * time.Second
 	DefaultPanicFlushTimeout = 2 * time.Second
-	DefaultIngestURL         = "https://cronitor.link"
+	DefaultIngestURL         = "https://ingest.monitor.io"
 	DefaultMonitorAPIURL     = "https://cronitor.io/api/monitors"
 )
 

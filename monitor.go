@@ -135,27 +135,45 @@ func (m *Monitor) Env() string {
 // for the APIError.
 const maxPingErrorBody = 64 * 1024
 
-const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the Monitor with WithAPIKey."
+const (
+	noAPIKeyMessage  = "No API key detected. Set cronitor.APIKey or create the Monitor with WithAPIKey."
+	noPingKeyMessage = "No API key or ingest key detected. Set cronitor.APIKey or cronitor.IngestKey, or create the Monitor with WithAPIKey."
+)
 
-// Ping sends a telemetry event for this monitor. If no api key is configured
-// an error is logged and nil is returned without sending anything.
+// pingKey is the key a ping is sent with: the api key of the monitor, else
+// the package-level APIKey, else IngestKey.
+func (m *Monitor) pingKey() string {
+	for _, key := range []string{m.apiKey, APIKey, IngestKey} {
+		if key = strings.TrimSpace(key); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+// Ping sends a telemetry event for this monitor, with the api key or, when
+// none is set, with IngestKey. If neither is configured an error is logged
+// and nil is returned without sending anything. A ping that Cronitor's first
+// ingest host does not answer is sent to the next one; see IngestURL.
 func (m *Monitor) Ping(opts PingOptions) error {
-	apiKey := m.APIKey()
-	if apiKey == "" {
-		logger().Print(noAPIKeyMessage)
+	key := m.pingKey()
+	if key == "" {
+		logger().Print(noPingKeyMessage)
 		return nil
 	}
 
-	req, err := http.NewRequest(http.MethodGet, m.pingURL(apiKey), nil)
+	query := m.pingParams(opts).Encode()
+	resp, err := sendToHosts(pingHosts(ingestBaseURL()), func(base string, last bool) (*http.Response, error) {
+		req, err := http.NewRequest(http.MethodGet, m.pingURL(base, key), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.URL.RawQuery = query
+		req.Header.Set("User-Agent", userAgent)
+		return ingestClient(ingestTimeout(), defaultMaxRetries, last).Do(req)
+	})
 	if err != nil {
-		return &APIError{Err: withoutAPIKey(err, apiKey)}
-	}
-	req.URL.RawQuery = m.pingParams(opts).Encode()
-	req.Header.Set("User-Agent", userAgent)
-
-	resp, err := pingClient().Do(req)
-	if err != nil {
-		return &APIError{Err: withoutAPIKey(err, apiKey)}
+		return &APIError{Err: withoutAPIKey(err, key)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -166,8 +184,9 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	return nil
 }
 
-// withoutAPIKey returns err with the api key masked in the URL that net/http
-// and net/url put in their error text, so the error is safe to log.
+// withoutAPIKey returns err with the key of a ping, an api key or an ingest
+// key, masked in the URL that net/http and net/url put in their error text,
+// so the error is safe to log.
 func withoutAPIKey(err error, apiKey string) error {
 	var urlErr *url.Error
 	if apiKey == "" || !errors.As(err, &urlErr) || !strings.Contains(urlErr.URL, apiKey) {
@@ -184,8 +203,8 @@ func (m *Monitor) OK() error {
 	return m.Ping(PingOptions{State: StateOK})
 }
 
-func (m *Monitor) pingURL(apiKey string) string {
-	return fmt.Sprintf("%s/p/%s/%s", ingestBaseURL(), apiKey, m.Key)
+func (m *Monitor) pingURL(base, key string) string {
+	return fmt.Sprintf("%s/p/%s/%s", base, key, m.Key)
 }
 
 func (m *Monitor) pingParams(opts PingOptions) url.Values {
@@ -310,7 +329,7 @@ func (m *Monitor) Delete() error {
 }
 
 // Pause pauses alerting for the monitor for the given number of hours. Pass 0
-// to resume alerting. Like Ping, it is a logged no-op without an api key.
+// to resume alerting. It is a logged no-op without an api key.
 func (m *Monitor) Pause(hours int) error {
 	apiKey := m.APIKey()
 	if apiKey == "" {

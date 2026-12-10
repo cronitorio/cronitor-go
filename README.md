@@ -109,7 +109,7 @@ monitor.Ping(cronitor.PingOptions{
 
 `PingOptions.Metrics` accepts any metric name and value.
 
-`Ping` returns an error if the request could not be delivered. If no API key is configured it logs an error and returns `nil` without sending anything, so a missing key never breaks your job.
+`Ping` returns an error if the request could not be delivered. If neither an API key nor an ingest key is configured it logs an error and returns `nil` without sending anything, so a missing key never breaks your job.
 
 Per-monitor overrides are available as options: `cronitor.WithAPIKey`, `cronitor.WithAPIVersion` and `cronitor.WithEnv`.
 
@@ -117,14 +117,16 @@ Per-monitor overrides are available as options: `cronitor.WithAPIKey`, `cronitor
 
 Cronitor captures errors and messages natively, with no extra dependency. Events are sent from a background goroutine, so your code never waits on the network: each request times out after `cronitor.IngestTimeout` (default 5 seconds), and no error or panic from the SDK reaches your code. A send that fails is logged once; later failures are not logged until a send succeeds.
 
-Set `cronitor.IngestKey` (or the `CRONITOR_INGEST_KEY` environment variable) to the ingest key of an Error App, created in the Cronitor dashboard or with `cronitor.CreateErrorApp`. `cronitor.IngestURL` is optional and defaults to `https://cronitor.link`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.cronitor.link`:
+Set `cronitor.IngestKey` (or the `CRONITOR_INGEST_KEY` environment variable) to the ingest key of an Error App, created in the Cronitor dashboard or with `cronitor.CreateErrorApp`. `cronitor.IngestURL` is optional and defaults to `https://ingest.monitor.io`. It is the host for both telemetry pings and error events, so setting it once moves both. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same):
 
 ```go
-cronitor.IngestKey = "<ingest_key>"                // or CRONITOR_INGEST_KEY
-// cronitor.IngestURL = "https://eu.cronitor.link" // EU accounts only, or CRONITOR_INGEST_URL
-cronitor.Environment = "production"                // optional, or CRONITOR_ENVIRONMENT
-cronitor.Release = "2.4.1"                         // optional, or CRONITOR_RELEASE
+cronitor.IngestKey = "<ingest_key>"                    // or CRONITOR_INGEST_KEY
+// cronitor.IngestURL = "https://eu.ingest.monitor.io" // EU accounts only, or CRONITOR_INGEST_URL
+cronitor.Environment = "production"                    // optional, or CRONITOR_ENVIRONMENT
+cronitor.Release = "2.4.1"                             // optional, or CRONITOR_RELEASE
 ```
+
+An ingest key alone sends both errors and job pings: without an API key, `cronitor.Job` and `Ping` send their pings with the ingest key. Syncing monitors (`cronitor.SyncMonitors`, `cronitor.ApplyConfig`) and the REST API need an API key.
 
 #### Capturing errors and messages
 
@@ -565,7 +567,7 @@ Every error returned by the package wraps one of the sentinels `cronitor.ErrMoni
 
 ## Package Configuration
 
-The package needs to be configured with your account's `API key` (for pings and the REST API), which is available on the [account settings](https://cronitor.io/settings) page. You can also optionally specify an `APIVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
+The package needs to be configured with your account's `API key` (for pings and the REST API), which is available on the [account settings](https://cronitor.io/settings) page. Pings alone also work with the ingest key of an Error App in place of the API key. You can also optionally specify an `APIVersion` and an `Environment`. If not provided, your account default is used. These can also be supplied using the environment variables `CRONITOR_API_KEY`, `CRONITOR_API_VERSION`, `CRONITOR_ENVIRONMENT`.
 
 ```go
 // your api keys can found here - https://cronitor.io/settings
@@ -584,7 +586,7 @@ cronitor.Release = "2.4.1"
 | `cronitor.Timeout`            | `CRONITOR_TIMEOUT`        | `10s` (REST API calls)           |
 | `cronitor.ConfigPath`         | `CRONITOR_CONFIG`         |                                  |
 | `cronitor.IngestKey`          | `CRONITOR_INGEST_KEY`     |                                  |
-| `cronitor.IngestURL`          | `CRONITOR_INGEST_URL`     | `https://cronitor.link`          |
+| `cronitor.IngestURL`          | `CRONITOR_INGEST_URL`     | `https://ingest.monitor.io`      |
 | `cronitor.IngestTimeout`      | `CRONITOR_INGEST_TIMEOUT` | `5s` (every ping and error event) |
 | `cronitor.Release`            | `CRONITOR_RELEASE`        |                                  |
 | `cronitor.CaptureExceptions`  |                           | `true`                           |
@@ -595,8 +597,8 @@ cronitor.Release = "2.4.1"
 | `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
 | `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
 
-- `cronitor.IngestKey`: the ingest key of an Error App. Errors and messages are captured only when it is set. It is a bare key: a URL or a DSN is not accepted.
-- `cronitor.IngestURL`: the one host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.cronitor.link`. A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<api_key>/<monitor>` and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
+- `cronitor.IngestKey`: the ingest key of an Error App. Errors and messages are captured only when it is set. It is a bare key: a URL or a DSN is not accepted. Pings are sent with it when no API key is set.
+- `cronitor.IngestURL`: the one host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<key>/<monitor>`, where the key is the API key or, without one, the ingest key, and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
 - `cronitor.IngestTimeout`: the time allowed for each request to the ingest host, that is every telemetry ping and every error event. A value that is not a positive number gives 5 seconds.
 - `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
 - `cronitor.Release`: sent as the release of captured events.
@@ -609,12 +611,14 @@ cronitor.Release = "2.4.1"
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.
 
+A ping or an error event that gets no HTTP response from Cronitor's first ingest host (it cannot be reached, or does not answer within `cronitor.IngestTimeout`) is sent at once to the next one: `https://ingest.monitor.io`, then `https://cronitor.link`, then, for pings only, `https://cronitor.io`. With an EU `cronitor.IngestURL` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. When a later host answers, requests start at that host for 5 minutes. Any HTTP response, whatever its status, ends the search, and a connection error is retried on the last host only. Any other `cronitor.IngestURL`, such as a proxy, is the only host requests are sent to.
+
 ## Upgrading to 2.0
 
 Version 2.0 adds error tracking and has these breaking changes for code written against 1.x:
 
 - **The module path is `github.com/cronitorio/cronitor-go/v2`.** Go needs the `/v2` suffix for a major version. Run `go get github.com/cronitorio/cronitor-go/v2` and change `import "github.com/cronitorio/cronitor-go"` to `import "github.com/cronitorio/cronitor-go/v2"`. The package name is still `cronitor`, so the rest of your code compiles as it is.
-- **`cronitor.PingURL` and `cronitor.DefaultPingURL` are removed.** Telemetry pings and error events both go to `cronitor.IngestURL` (`CRONITOR_INGEST_URL`), which defaults to `https://cronitor.link`; pings are sent to `{IngestURL}/p/<api_key>/<monitor>`. If you set a custom ping host, set `cronitor.IngestURL` to the host without `/p`. EU accounts use `cronitor.IngestURL = "https://eu.cronitor.link"`. Code that sets `cronitor.PingURL` does not compile.
+- **`cronitor.PingURL` and `cronitor.DefaultPingURL` are removed.** Telemetry pings and error events both go to `cronitor.IngestURL` (`CRONITOR_INGEST_URL`), which defaults to `https://ingest.monitor.io`; pings are sent to `{IngestURL}/p/<api_key>/<monitor>`. If you set a custom ping host, set `cronitor.IngestURL` to the host without `/p`. EU accounts use `cronitor.IngestURL = "https://eu.ingest.monitor.io"`. Code that sets `cronitor.PingURL` does not compile.
 - **`cronitor.DefaultPingTimeout` is removed.** Pings use `cronitor.IngestTimeout` (`CRONITOR_INGEST_TIMEOUT`, in seconds), which defaults to 5 seconds (`cronitor.DefaultIngestTimeout`) and applies to pings and error events. `cronitor.Timeout` (`CRONITOR_TIMEOUT`) is unchanged and applies to calls to the Cronitor REST API. This includes `Monitor.Pause` and `Unpause`, which used the 5 second ping timeout in 1.x.
 - **Errors returned by `Ping` do not contain the API key.** The URL inside the wrapped `*url.Error` shows `<api_key>` in its place.
 - **A failed job waits up to 2 seconds for its error event.** With `cronitor.IngestKey` set, a function run by `cronitor.Job`, `cronitor.NewJob` or `cronitor.RunJob` that returns an error or panics sends an error event after the `fail` ping and waits up to 2 seconds for it to be sent before returning the error or panicking again. Turn it off with `cronitor.CaptureExceptions = false` or `cronitor.WithCaptureExceptions(false)`.

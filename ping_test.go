@@ -116,6 +116,31 @@ func TestPingPerMonitorAPIKeyOverride(t *testing.T) {
 	}
 }
 
+func TestPingUsesTheIngestKeyWithoutAnAPIKey(t *testing.T) {
+	srv := newTestServer(t, nil)
+	m := NewMonitor(fakeKey)
+
+	IngestKey = " Ingest-Key "
+	if err := m.Ping(PingOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	APIKey = fakeAPIKey
+	if err := m.Ping(PingOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := srv.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 pings, got %d", len(reqs))
+	}
+	if want := "/p/Ingest-Key/" + fakeKey; reqs[0].Path != want {
+		t.Errorf("without an api key: want %s, got %s", want, reqs[0].Path)
+	}
+	if want := "/p/" + fakeAPIKey + "/" + fakeKey; reqs[1].Path != want {
+		t.Errorf("with both keys: want %s, got %s", want, reqs[1].Path)
+	}
+}
+
 func TestPingStates(t *testing.T) {
 	srv := newTestServer(t, nil)
 	APIKey = fakeAPIKey
@@ -192,12 +217,12 @@ func TestPingsFollowIngestURL(t *testing.T) {
 
 	m := NewMonitor(fakeKey)
 	for ingestURL, want := range map[string]string{
-		"":                               "https://cronitor.link/p/" + fakeAPIKey + "/" + fakeKey,
+		"":                               "https://ingest.monitor.io/p/" + fakeAPIKey + "/" + fakeKey,
 		"eu.cronitor.link":               "https://eu.cronitor.link/p/" + fakeAPIKey + "/" + fakeKey,
 		" http://localhost:8080/relay/ ": "http://localhost:8080/relay/p/" + fakeAPIKey + "/" + fakeKey,
 	} {
 		IngestURL = ingestURL
-		if got := m.pingURL(fakeAPIKey); got != want {
+		if got := m.pingURL(ingestBaseURL(), fakeAPIKey); got != want {
 			t.Errorf("IngestURL=%q: want ping url %s, got %s", ingestURL, want, got)
 		}
 	}
