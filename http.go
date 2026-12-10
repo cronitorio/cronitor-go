@@ -48,8 +48,19 @@ func RequestFromHTTP(r *http.Request) Request {
 		req.Headers.Set("Host", host)
 	}
 	if r.URL != nil {
-		req.URL = scheme + "://" + host + r.URL.EscapedPath()
-		req.QueryString = r.URL.RawQuery
+		path, query := r.URL.EscapedPath(), r.URL.RawQuery
+		// A "#" that a client wrote in the request target starts a
+		// fragment, which is no part of a request. net/http keeps it: in
+		// the query (newRequestPayload cuts it there) or, with no query
+		// before it, in the path as it was written.
+		if i := strings.IndexByte(r.URL.RawPath, '#'); i >= 0 {
+			path, query = r.URL.RawPath[:i], ""
+			if unescaped, err := url.PathUnescape(path); err == nil {
+				path = (&url.URL{Path: unescaped, RawPath: path}).EscapedPath()
+			}
+		}
+		req.URL = scheme + "://" + host + path
+		req.QueryString = query
 	}
 	return req
 }
@@ -182,10 +193,13 @@ func newRequestPayload(req *Request) *requestPayload {
 	if req == nil {
 		return nil
 	}
+	// A fragment is no part of a request. A client can still write one in
+	// the request target, and net/http keeps it in the query.
+	query, _, _ := strings.Cut(req.QueryString, "#")
 	out := &requestPayload{
 		URL:         truncate(stripUserinfo(req.URL), maxValueLength),
 		Method:      truncate(req.Method, maxFieldLength),
-		QueryString: truncate(filterQuery(req.QueryString), maxValueLength),
+		QueryString: truncate(filterQuery(query), maxValueLength),
 	}
 	for name, values := range req.Headers {
 		canonical := http.CanonicalHeaderKey(name)

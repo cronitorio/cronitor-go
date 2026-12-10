@@ -314,3 +314,40 @@ func TestHeaderValuesThatHoldAURLAreFilteredLikeTheRequestURL(t *testing.T) {
 		t.Errorf("the headers of the request were changed: %v", req.Header["X-Callback"])
 	}
 }
+
+// net/http keeps a "#fragment" a client wrote in the request target: in the
+// query, or in the path when there is no query before it. It is no part of
+// the request and is not sent.
+func TestFragmentOfTheRequestTargetIsNotSent(t *testing.T) {
+	for target, want := range map[string][2]string{
+		"/boom?x=1#frag-9c1":         {"http://example.com/boom", "x=1"},
+		"/boom#frag-9c1":             {"http://example.com/boom", ""},
+		"/boom#frag-9c1?x=1":         {"http://example.com/boom", ""},
+		"/a%20b/boom?x=1&y=2#":       {"http://example.com/a%20b/boom", "x=1&y=2"},
+		"/a%20b%23c/boom?x=%23frag2": {"http://example.com/a%20b%23c/boom", "x=%23frag2"},
+		"/boom?#frag-9c1":            {"http://example.com/boom", ""},
+	} {
+		srv := captureServer(t)
+		scope := NewScope()
+		scope.SetHTTPRequest(httptest.NewRequest(http.MethodGet, target, nil))
+		CaptureMessage("m", withScope(scope))
+		envelopes := srv.Envelopes(t)
+		sent := envelopes[0].Event["request"].(map[string]any)
+		query, _ := sent["query_string"].(string)
+		if sent["url"] != want[0] || query != want[1] {
+			t.Errorf("%s sent as url %v query %q, want %v", target, sent["url"], query, want)
+		}
+		if strings.Contains(string(envelopes[0].Payload), "frag-9c1") {
+			t.Errorf("%s: the fragment was sent: %s", target, envelopes[0].Payload)
+		}
+	}
+
+	// A Request an integration builds by hand.
+	srv := captureServer(t)
+	scope := NewScope()
+	scope.SetRequest(Request{Method: "GET", URL: "http://example.com/boom", QueryString: "x=1#frag-9c1"})
+	CaptureMessage("m", withScope(scope))
+	if sent := onlyEvent(t, srv)["request"].(map[string]any); sent["query_string"] != "x=1" {
+		t.Errorf("query string sent as %v", sent["query_string"])
+	}
+}
