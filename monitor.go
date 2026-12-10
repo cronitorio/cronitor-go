@@ -83,6 +83,24 @@ func NewMonitor(key string, opts ...MonitorOption) *Monitor {
 	return m
 }
 
+// Format prints the monitor for the fmt verbs as its key, api version and
+// environment. The api key given with WithAPIKey is printed as
+// "[Filtered]": a monitor in a log line or an error does not give it away.
+func (m *Monitor) Format(f fmt.State, verb rune) {
+	if m == nil {
+		fmt.Fprint(f, "<nil>")
+		return
+	}
+	// The fields that fmt printed before this method existed, without the
+	// lock and the cached document.
+	type Monitor struct{ Key, apiKey, apiVersion, env string }
+	shown := Monitor{Key: m.Key, apiVersion: m.apiVersion, env: m.env}
+	if m.apiKey != "" {
+		shown.apiKey = filtered
+	}
+	fmt.Fprintf(f, fmt.FormatString(f, verb), &shown)
+}
+
 // APIKey returns the api key used by this monitor, falling back to the
 // package-level setting.
 func (m *Monitor) APIKey() string {

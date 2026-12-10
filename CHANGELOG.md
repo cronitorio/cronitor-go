@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 
 - An error with a `StackTrace()` or `Callers()` method returning program counters is sent with that stack, which changes the grouping of such errors.
 - An event is trimmed to 200 KB, not 900 KB: Cronitor stores 256 KB of an event and cuts a larger one in its own order. Request headers and cookies are dropped before the frames are cut, and the source line of each frame after it.
+- Printing a `*Monitor` with `fmt` (`%v`, `%+v`, `%#v`) shows `[Filtered]` in place of the API key given with `WithAPIKey`, and no longer shows its lock and its cached document.
 - A panicking `Job` sends its event with level `fatal`. The panic it raises again is not sent a second time by a `RecoverAndRepanic`, `Middleware`, integration or `Go` around the job.
 
 ## 2.0.1
