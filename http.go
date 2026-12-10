@@ -167,8 +167,12 @@ func isClientAddressHeader(name string) bool {
 // "X-Login-Pin"), not inside one ("shipping").
 var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|subscription[-_]?key|credential|jwt|bearer|sessid|^sid$|\.sid$|^sig$|(^|[^a-z0-9])(otp|pin|ssn)($|[^a-z0-9]))`)
 
+// A name longer than maxFieldLength, the length a name is sent with, is not
+// looked at: nobody chose such a name for a header, a cookie or a
+// parameter, and its value is filtered. That bounds what the patterns cost
+// for a request made to be expensive.
 func isSensitiveName(name string) bool {
-	return strings.EqualFold(name, "key") || sensitiveName.MatchString(name)
+	return len(name) > maxFieldLength || strings.EqualFold(name, "key") || sensitiveName.MatchString(name)
 }
 
 // isSensitiveQueryName is isSensitiveName for the parameters of a query
@@ -196,10 +200,12 @@ func newRequestPayload(req *Request) *requestPayload {
 	// A fragment is no part of a request. A client can still write one in
 	// the request target, and net/http keeps it in the query.
 	query, _, _ := strings.Cut(req.QueryString, "#")
+	// Each value is cut to the length it is sent with before it is
+	// filtered, and again after it: a filter never reads more than that.
 	out := &requestPayload{
-		URL:         truncate(stripUserinfo(req.URL), maxValueLength),
+		URL:         truncate(stripUserinfo(truncate(req.URL, maxValueLength)), maxValueLength),
 		Method:      truncate(req.Method, maxFieldLength),
-		QueryString: truncate(filterQuery(query), maxValueLength),
+		QueryString: truncate(filterQuery(truncate(query, maxValueLength)), maxValueLength),
 	}
 	for name, values := range req.Headers {
 		canonical := http.CanonicalHeaderKey(name)
@@ -207,7 +213,7 @@ func newRequestPayload(req *Request) *requestPayload {
 		switch {
 		case canonical == "Cookie":
 			if SendDefaultPII {
-				out.Cookies = truncate(filterCookies(strings.Join(values, ", ")), maxValueLength)
+				out.Cookies = truncate(filterCookies(truncate(strings.Join(values, ", "), maxValueLength)), maxValueLength)
 			}
 			continue
 		case isSensitiveName(canonical):
@@ -244,6 +250,7 @@ func clientHost(addr string) string {
 func joinHeaderValues(values []string) string {
 	out := make([]string, len(values))
 	for i, value := range values {
+		value = truncate(value, maxValueLength)
 		if holdsURL(value) {
 			value = filterURL(value)
 		}
@@ -332,11 +339,16 @@ func filterQuery(raw string) string {
 	parts := strings.Split(raw, "&")
 	for i, part := range parts {
 		name, _, hasValue := strings.Cut(part, "=")
-		decoded, err := url.QueryUnescape(name)
-		if err != nil {
-			decoded = name
+		if !hasValue {
+			continue
 		}
-		if hasValue && isSensitiveQueryName(decoded) {
+		decoded := name
+		if len(name) <= maxFieldLength {
+			if unescaped, err := url.QueryUnescape(name); err == nil {
+				decoded = unescaped
+			}
+		}
+		if isSensitiveQueryName(decoded) {
 			parts[i] = name + "=" + filtered
 		}
 	}

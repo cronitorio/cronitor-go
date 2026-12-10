@@ -1,10 +1,12 @@
 package cronitor
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func servePanic(t *testing.T) (map[string]any, *http.Request) {
@@ -349,5 +351,48 @@ func TestFragmentOfTheRequestTargetIsNotSent(t *testing.T) {
 	CaptureMessage("m", withScope(scope))
 	if sent := onlyEvent(t, srv)["request"].(map[string]any); sent["query_string"] != "x=1" {
 		t.Errorf("query string sent as %v", sent["query_string"])
+	}
+}
+
+// hostileRequest is a request made to cost as much as it can to describe:
+// 100 headers with names of 6 KB and a query of 140 KB.
+func hostileRequest() *Request {
+	headers := http.Header{}
+	for i := 0; i < 100; i++ {
+		headers[fmt.Sprintf("X-%03d-%s", i, strings.Repeat("a-", 3000))] = []string{"v"}
+	}
+	query := strings.Repeat("a", 70*1024) + "=1&" + strings.Repeat("b=2&", 70*1024/4)
+	return &Request{Method: "GET", URL: "http://example.com/x", QueryString: query, Headers: headers}
+}
+
+// The name patterns run on names of the length that is sent, not on what a
+// client wrote: a name longer than that is no name anyone chose, and its
+// value is filtered without a look at it.
+func TestHostileRequestIsDescribedInBoundedTime(t *testing.T) {
+	req := hostileRequest()
+	req.Headers["X-Token-"+strings.Repeat("a", 300)] = []string{"long-name-secret-1"}
+	req.Headers[strings.Repeat("a", 300)+"-Token"] = []string{"long-name-secret-2"}
+	req.QueryString = strings.Repeat("a", 300) + "_token=long-name-secret-3&" + req.QueryString
+
+	start := time.Now()
+	sent := newRequestPayload(req)
+	took := time.Since(start)
+	if testing.Verbose() {
+		t.Logf("described in %v", took)
+	}
+	if took > 250*time.Millisecond {
+		t.Errorf("describing the request took %v", took)
+	}
+	if len(sent.Headers) != 102 {
+		t.Errorf("%d headers sent", len(sent.Headers))
+	}
+	for name, value := range sent.Headers {
+		if len(name) != maxFieldLength || value != filtered {
+			t.Errorf("header of %d bytes sent with %q", len(name), value)
+		}
+	}
+	if len(sent.QueryString) > maxValueLength || strings.Contains(sent.QueryString, "long-name-secret") ||
+		!strings.HasPrefix(sent.QueryString, strings.Repeat("a", 300)+"_token="+filtered+"&") {
+		t.Errorf("query string sent as %d bytes: %.400s", len(sent.QueryString), sent.QueryString)
 	}
 }
