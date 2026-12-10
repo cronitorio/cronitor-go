@@ -58,16 +58,16 @@ var jobEventWait = 2 * time.Second
 // captureJobFailure sends err as an unhandled event bound to one run of the
 // monitor key, and waits up to jobEventWait for it to be sent. An error that
 // was captured while run was active is not sent again.
-func captureJobFailure(run *jobRun, err error, stack callStack, key, series, env string) {
+func captureJobFailure(run *jobRun, err error, frames []frame, level Level, key, series, env string) (sent bool) {
 	var id string
 	defer recoverCapture(&id)
 	if wasCaptured(run, err) {
-		return
+		return false
 	}
-	cfg := captureConfig{monitor: key, series: series, env: env}
-	id, done := captureExceptionTracked(err, stack, mechanism{Type: "cronitor.job", Handled: false}, cfg)
+	cfg := captureConfig{monitor: key, series: series, env: env, level: level}
+	id, done := captureExceptionTracked(err, frames, mechanism{Type: "cronitor.job", Handled: false}, cfg)
 	if done == nil {
-		return
+		return false
 	}
 	timer := time.NewTimer(jobEventWait)
 	defer timer.Stop()
@@ -75,6 +75,7 @@ func captureJobFailure(run *jobRun, err error, stack callStack, key, series, env
 	case <-done:
 	case <-timer.C:
 	}
+	return true
 }
 
 // Job runs fn as a monitored job. A run ping is sent before fn is called;
@@ -143,8 +144,17 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 		defer func() {
 			if r := recover(); r != nil {
 				monitor.Ping(PingOptions{State: StateFail, Message: fmt.Sprint(r), Metrics: duration(), Series: series}) //nolint:errcheck
-				if cfg.captures() {
-					captureJobFailure(run, panicAsError(r), currentStack(), key, series, monitor.Env())
+				all := currentStack().runtimeFrames()
+				// sent is whether the panic was sent: by a job or a
+				// RecoverAndRepanic inside this one, or else by this job.
+				sent := raisedAgain(all)
+				if !sent && cfg.captures() {
+					sent = captureJobFailure(run, panicAsError(r), panicFrames(all), LevelFatal, key, series, monitor.Env())
+				}
+				if sent {
+					// An outer RecoverAndRepanic, Middleware, integration
+					// or Go does not send it again.
+					repanic(r)
 				}
 				panic(r)
 			}
@@ -155,7 +165,7 @@ func RunJob[T any](key string, fn func() (T, error), opts ...JobOption) (T, erro
 	if err != nil {
 		monitor.Ping(PingOptions{State: StateFail, Message: errorText(err), Metrics: duration(), Series: series}) //nolint:errcheck
 		if cfg.captures() {
-			captureJobFailure(run, err, currentStack(), key, series, monitor.Env())
+			captureJobFailure(run, err, currentStack().frames(), LevelError, key, series, monitor.Env())
 		}
 		return out, err
 	}

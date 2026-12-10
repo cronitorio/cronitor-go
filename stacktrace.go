@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 )
 
@@ -35,6 +36,18 @@ func findStdlibDir() string {
 		return ""
 	}
 	return dir + "/"
+}
+
+// ownDir is the directory of this package's source files, as the compiler
+// recorded it.
+var ownDir = findOwnDir()
+
+func findOwnDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if dir := path.Dir(file); ok && dir != "." && dir != "/" {
+		return dir
+	}
+	return ""
 }
 
 func findMainModule() string {
@@ -76,18 +89,66 @@ func (s callStack) each(visit func(runtime.Frame)) {
 	}
 }
 
-// frames returns the stack oldest call first, without this package's own
-// frames and without the frames of package runtime. A stack deeper than
-// maxFrames keeps both ends.
+// runtimeFrames returns the functions on the stack, newest first.
+func (s callStack) runtimeFrames() []runtime.Frame {
+	var all []runtime.Frame
+	s.each(func(fr runtime.Frame) { all = append(all, fr) })
+	return all
+}
+
+// frames returns the stack oldest call first; see toFrames.
 func (s callStack) frames() []frame {
+	return toFrames(s.runtimeFrames())
+}
+
+// panicSite is the index in all, newest first, of the function that raised
+// the panic being recovered: the caller of the newest runtime.gopanic that
+// this SDK did not raise again. It is -1 when no panic is unwinding.
+func panicSite(all []runtime.Frame) int {
+	for i := 0; i+1 < len(all); i++ {
+		if all[i].Function != "runtime.gopanic" || isOwnFrame(all[i+1]) {
+			continue
+		}
+		return i + 1
+	}
+	return -1
+}
+
+// raisedAgain reports whether the panic being recovered was raised again by
+// RecoverAndRepanic, which already captured it.
+func raisedAgain(all []runtime.Frame) bool {
+	for i := 0; i+1 < len(all); i++ {
+		if all[i].Function == "runtime.gopanic" {
+			return all[i+1].Function == ownPackage+".repanic"
+		}
+	}
+	return false
+}
+
+// isOwnFrame reports whether fr is a function of this SDK or of one of its
+// integration modules. A closure of a function that the compiler inlined
+// into the application, such as the handler Middleware returns, is named
+// after the application's function ("main.main.Middleware.func1"), so the
+// frames of this package are also known by the directory of their file.
+func isOwnFrame(fr runtime.Frame) bool {
+	if strings.HasSuffix(fr.File, "_test.go") {
+		return false
+	}
+	pkg, _ := splitFunction(fr.Function)
+	return isOwnPackage(pkg) || (ownDir != "" && path.Dir(fr.File) == ownDir)
+}
+
+// toFrames converts functions, newest first, to frames oldest first, without
+// the frames of this SDK and its integrations and without the frames of
+// package runtime. A stack deeper than maxFrames keeps both ends.
+func toFrames(all []runtime.Frame) []frame {
 	var kept []runtime.Frame
-	s.each(func(fr runtime.Frame) {
-		pkg, _ := splitFunction(fr.Function)
-		if pkg == "runtime" || (pkg == ownPackage && !strings.HasSuffix(fr.File, "_test.go")) {
-			return
+	for _, fr := range all {
+		if pkg, _ := splitFunction(fr.Function); pkg == "runtime" || isOwnFrame(fr) {
+			continue
 		}
 		kept = append(kept, fr)
-	})
+	}
 	if len(kept) > maxFrames {
 		half := maxFrames / 2
 		kept = append(kept[:half:half], kept[len(kept)-half:]...)
@@ -114,6 +175,80 @@ func (s callStack) frames() []frame {
 			PostContext: post,
 			InApp:       inApp(fr.File, pkg),
 		})
+	}
+	return out
+}
+
+// ownModule is the import path prefix of this SDK's packages and of its
+// integration modules.
+var ownModule = strings.TrimSuffix(ownPackage, "/v2") + "/"
+
+func isOwnPackage(pkg string) bool {
+	return pkg == ownPackage || strings.HasPrefix(pkg, ownModule)
+}
+
+// errorStack is the stack an error recorded where it was created, for
+// errors that carry one: a StackTrace or Callers method returning program
+// counters, as errors from github.com/pkg/errors and
+// github.com/go-errors/errors have. A method that panics gives none.
+func errorStack(err error) (stack callStack) {
+	defer func() {
+		if recover() != nil {
+			stack = nil
+		}
+	}()
+	if e, ok := err.(interface{ Callers() []uintptr }); ok {
+		return callStack(e.Callers())
+	}
+	method := reflect.ValueOf(err).MethodByName("StackTrace")
+	if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 {
+		return nil
+	}
+	out := method.Type().Out(0)
+	if out.Kind() != reflect.Slice || out.Elem().Kind() != reflect.Uintptr {
+		return nil
+	}
+	pcs := method.Call(nil)[0]
+	stack = make(callStack, pcs.Len())
+	for i := range stack {
+		stack[i] = uintptr(pcs.Index(i).Uint())
+	}
+	return stack
+}
+
+// parseGoroutineTrace reads a goroutine's stack trace as runtime/debug.Stack
+// formats it into functions, newest first. The goroutine that created it is
+// left out.
+func parseGoroutineTrace(trace []byte) []runtime.Frame {
+	lines := strings.Split(string(trace), "\n")
+	var out []runtime.Frame
+	for i := 0; i+1 < len(lines); i++ {
+		function, location := lines[i], lines[i+1]
+		if strings.HasPrefix(function, "created by ") {
+			break
+		}
+		if function == "" || strings.HasPrefix(function, "\t") || strings.HasPrefix(function, "goroutine ") || !strings.HasPrefix(location, "\t") {
+			continue
+		}
+		if strings.HasSuffix(function, ")") {
+			if open := strings.LastIndex(function, "("); open > 0 {
+				function = function[:open]
+			}
+		}
+		if function == "panic" {
+			function = "runtime.gopanic"
+		}
+		location, _, _ = strings.Cut(strings.TrimPrefix(location, "\t"), " +0x")
+		colon := strings.LastIndex(location, ":")
+		if colon < 0 {
+			continue
+		}
+		line, err := strconv.Atoi(location[colon+1:])
+		if err != nil {
+			continue
+		}
+		out = append(out, runtime.Frame{Function: function, File: location[:colon], Line: line})
+		i++
 	}
 	return out
 }
@@ -180,8 +315,12 @@ func (c sourceCache) context(file string, lineno int) (pre []string, line string
 	return clip(max(0, index-contextLines), index), truncate(lines[index], maxLineLength), clip(index+1, min(len(lines), index+1+contextLines))
 }
 
+// readSourceLines reads a Go source file for the lines around a frame: a
+// regular file with an absolute path that ends in ".go", of at most
+// maxSourceBytes. The path can come from text (see WithStackTrace), so no
+// other file is read: not a key, not an environment file.
 func readSourceLines(file string) []string {
-	if !filepath.IsAbs(file) {
+	if !filepath.IsAbs(file) || !strings.HasSuffix(file, ".go") {
 		return nil
 	}
 	info, err := os.Stat(file)

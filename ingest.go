@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -26,9 +25,10 @@ const (
 	envelopeRetries = 1
 	maxRetryAfter   = 60 * time.Second
 
-	// The server drops event items over 1 MB; larger events are trimmed to
-	// maxEventBytes.
-	maxEventBytes = 900 * 1024
+	// The server stores 256 KiB of an event and removes parts of a larger
+	// one in an order of its own (it keeps the source context and cuts
+	// frames); larger events are trimmed here to maxEventBytes.
+	maxEventBytes = 200 * 1024
 	trimmedFrames = 20
 
 	eventContentType = "application/json"
@@ -43,19 +43,24 @@ func currentSDK() sdkInfo { return sdkInfo{Name: sdkName, Version: Version} }
 
 // event is the JSON payload of an error or message event.
 type event struct {
-	EventID     string            `json:"event_id"`
-	Timestamp   string            `json:"timestamp"`
-	Platform    string            `json:"platform"`
-	Level       string            `json:"level"`
-	ServerName  string            `json:"server_name"`
-	Tags        map[string]string `json:"tags"`
-	Extra       map[string]any    `json:"extra"`
-	SDK         sdkInfo           `json:"sdk"`
-	Fingerprint []string          `json:"fingerprint,omitempty"`
-	Release     string            `json:"release,omitempty"`
-	Environment string            `json:"environment,omitempty"`
-	Exception   *exceptionList    `json:"exception,omitempty"`
-	Message     *eventMessage     `json:"message,omitempty"`
+	EventID     string                    `json:"event_id"`
+	Timestamp   string                    `json:"timestamp"`
+	Platform    string                    `json:"platform"`
+	Level       string                    `json:"level"`
+	ServerName  string                    `json:"server_name"`
+	Tags        map[string]string         `json:"tags"`
+	Extra       map[string]any            `json:"extra"`
+	SDK         sdkInfo                   `json:"sdk"`
+	Fingerprint []string                  `json:"fingerprint,omitempty"`
+	Release     string                    `json:"release,omitempty"`
+	Environment string                    `json:"environment,omitempty"`
+	Exception   *exceptionList            `json:"exception,omitempty"`
+	Message     *eventMessage             `json:"message,omitempty"`
+	Transaction string                    `json:"transaction,omitempty"`
+	User        *userPayload              `json:"user,omitempty"`
+	Request     *requestPayload           `json:"request,omitempty"`
+	Contexts    map[string]map[string]any `json:"contexts,omitempty"`
+	Breadcrumbs *breadcrumbList           `json:"breadcrumbs,omitempty"`
 }
 
 type eventMessage struct {
@@ -190,14 +195,19 @@ var eventTrims = []struct {
 	note string
 	trim func(*event) bool
 }{
+	{"breadcrumbs dropped", dropBreadcrumbs},
 	{"source context dropped", dropSourceContext},
 	{"extra dropped", dropExtra},
+	{"request headers and cookies dropped", dropRequestHeaders},
 	{fmt.Sprintf("frames cut to the last %d per exception", trimmedFrames), keepLastFrames},
+	{"source lines dropped", dropSourceLines},
 }
 
 // eventBytes encodes ev, trimmed to at most maxEventBytes. An oversized event
-// loses every frame's surrounding source lines, then extra, then all but the
-// last 20 frames of each exception; extra["_trimmed"] says what was dropped.
+// loses its breadcrumbs, then every frame's surrounding source lines, then
+// extra and custom contexts, then request headers and cookies, then all but the
+// last 20 frames of each exception, then the source line of each frame;
+// extra["_trimmed"] says what was dropped.
 // ev itself is not changed.
 func eventBytes(ev *event) ([]byte, error) {
 	payload, err := jsonBytes(ev)
@@ -259,14 +269,41 @@ func dropSourceContext(ev *event) bool {
 	return dropped
 }
 
+func dropBreadcrumbs(ev *event) bool {
+	if ev.Breadcrumbs == nil {
+		return false
+	}
+	ev.Breadcrumbs = nil
+	return true
+}
+
+func dropRequestHeaders(ev *event) bool {
+	if ev.Request == nil || (len(ev.Request.Headers) == 0 && ev.Request.Cookies == "") {
+		return false
+	}
+	req := *ev.Request
+	req.Headers, req.Cookies = nil, ""
+	ev.Request = &req
+	return true
+}
+
 func dropExtra(ev *event) bool {
+	dropped := false
+	for name := range ev.Contexts {
+		if name != "os" && name != "runtime" && name != "device" {
+			dropped = true
+		}
+	}
+	if dropped {
+		ev.Contexts = eventContexts(nil)
+	}
 	for key := range ev.Extra {
 		if key != "_trimmed" {
 			ev.Extra = map[string]any{}
 			return true
 		}
 	}
-	return false
+	return dropped
 }
 
 func keepLastFrames(ev *event) bool {
@@ -278,6 +315,19 @@ func keepLastFrames(ev *event) bool {
 		}
 	}
 	return cut
+}
+
+func dropSourceLines(ev *event) bool {
+	dropped := false
+	for _, st := range ownFrames(ev) {
+		for i := range st.Frames {
+			if st.Frames[i].ContextLine != "" {
+				st.Frames[i].ContextLine = ""
+				dropped = true
+			}
+		}
+	}
+	return dropped
 }
 
 // newEventID returns a random UUID (version 4) as 32 hex characters.
@@ -299,7 +349,7 @@ type queuedEvent struct {
 	eventID string
 	payload []byte
 	timeout time.Duration
-	logger  *log.Logger
+	logger  sdkLogger
 	// done is closed once the event was sent or dropped by the worker.
 	done chan struct{}
 }

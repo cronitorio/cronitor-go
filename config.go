@@ -46,6 +46,13 @@ var (
 	// CaptureExceptions controls whether Job, NewJob and RunJob send an error
 	// event when the job fails. WithCaptureExceptions overrides it per job.
 	CaptureExceptions = true
+	// PanicFlushTimeout is how long a panic that is raised again waits for
+	// its event to be sent: in RecoverAndRepanic, Go, Middleware and the
+	// framework integrations. The wait keeps the event of a panic that ends
+	// the process. A web server survives the panic of a request and can set
+	// it to 0, which turns the wait off: the event is then sent in the
+	// background like any other. Defaults to 2 seconds.
+	PanicFlushTimeout = DefaultPanicFlushTimeout
 
 	// MonitorAPIURL is the base URL of the Monitor API. Override it to point
 	// at a test server. Error App and Error Group calls use the same URL
@@ -59,10 +66,11 @@ var (
 
 // Defaults for the package-level settings.
 const (
-	DefaultTimeout       = 10 * time.Second
-	DefaultIngestTimeout = 5 * time.Second
-	DefaultIngestURL     = "https://cronitor.link"
-	DefaultMonitorAPIURL = "https://cronitor.io/api/monitors"
+	DefaultTimeout           = 10 * time.Second
+	DefaultIngestTimeout     = 5 * time.Second
+	DefaultPanicFlushTimeout = 2 * time.Second
+	DefaultIngestURL         = "https://cronitor.link"
+	DefaultMonitorAPIURL     = "https://cronitor.io/api/monitors"
 )
 
 func init() {
@@ -103,12 +111,26 @@ func envSeconds(name string, fallback time.Duration) time.Duration {
 
 var discardLogger = log.New(io.Discard, "", 0)
 
-// logger is Logger, or a logger that discards everything when Logger is nil.
-func logger() *log.Logger {
+// sdkLogger writes this SDK's own log lines. An event captured while one is
+// written, by a logging integration that Logger writes to, is dropped.
+type sdkLogger struct{ l *log.Logger }
+
+func (s sdkLogger) Print(v ...any) {
+	defer markSDKLog()()
+	s.l.Print(v...)
+}
+
+func (s sdkLogger) Printf(format string, v ...any) {
+	defer markSDKLog()()
+	s.l.Printf(format, v...)
+}
+
+// logger writes to Logger, or discards everything when Logger is nil.
+func logger() sdkLogger {
 	if l := Logger; l != nil {
-		return l
+		return sdkLogger{l}
 	}
-	return discardLogger
+	return sdkLogger{discardLogger}
 }
 
 // ingestTimeout is the time allowed for one ping or one error event.

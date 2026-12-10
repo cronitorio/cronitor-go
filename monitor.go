@@ -33,6 +33,9 @@ type PingOptions struct {
 	// State is one of StateRun, StateComplete, StateFail or StateOK.
 	State State
 	// Message is displayed in alerts and in the monitor activity panel.
+	// Credentials in it (the token after "Bearer" or "Basic", the userinfo
+	// of a URL, name=value with the name of a credential) are sent as
+	// "[Filtered]", as in the text of an error event.
 	Message string
 	// Series correlates run/complete/fail pings of the same job invocation.
 	Series string
@@ -83,6 +86,24 @@ func NewMonitor(key string, opts ...MonitorOption) *Monitor {
 	return m
 }
 
+// Format prints the monitor for the fmt verbs as its key, api version and
+// environment. The api key given with WithAPIKey is printed as
+// "[Filtered]": a monitor in a log line or an error does not give it away.
+func (m *Monitor) Format(f fmt.State, verb rune) {
+	if m == nil {
+		fmt.Fprint(f, "<nil>")
+		return
+	}
+	// The fields that fmt printed before this method existed, without the
+	// lock and the cached document.
+	type Monitor struct{ Key, apiKey, apiVersion, env string }
+	shown := Monitor{Key: m.Key, apiVersion: m.apiVersion, env: m.env}
+	if m.apiKey != "" {
+		shown.apiKey = filtered
+	}
+	fmt.Fprintf(f, fmt.FormatString(f, verb), &shown)
+}
+
 // APIKey returns the api key used by this monitor, falling back to the
 // package-level setting.
 func (m *Monitor) APIKey() string {
@@ -110,6 +131,10 @@ func (m *Monitor) Env() string {
 	return Environment
 }
 
+// maxPingErrorBody is how much of the response to a failed ping is read
+// for the APIError.
+const maxPingErrorBody = 64 * 1024
+
 const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the Monitor with WithAPIKey."
 
 // Ping sends a telemetry event for this monitor. If no api key is configured
@@ -134,10 +159,10 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPingErrorBody))
 		return &APIError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
-	io.Copy(io.Discard, resp.Body) //nolint:errcheck
+	io.Copy(io.Discard, io.LimitReader(resp.Body, maxPingErrorBody)) //nolint:errcheck
 	return nil
 }
 
@@ -169,7 +194,9 @@ func (m *Monitor) pingParams(opts PingOptions) url.Values {
 		params.Set("state", string(opts.State))
 	}
 	if opts.Message != "" {
-		params.Set("message", opts.Message)
+		// The job helpers build the message from a panic, an error or a
+		// return value: credentials in it are scrubbed as in event text.
+		params.Set("message", scrubText(opts.Message))
 	}
 	if opts.Series != "" {
 		params.Set("series", opts.Series)

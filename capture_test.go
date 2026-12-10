@@ -308,7 +308,20 @@ func TestEventFieldsAreCapped(t *testing.T) {
 
 	CaptureException(err, WithMonitor(huge), WithSeries(huge), WithTags(tags), WithFingerprint(fingerprint...),
 		WithExtra(map[string]any{"a": huge, "b": []string{huge, huge}, "c": map[string]any{huge: huge}}))
-	ev := onlyEvent(t, srv)
+	// Every field is at its cap here and every other character takes six
+	// bytes of JSON. The fields that are left after the trim (the errors,
+	// the tags and the fingerprint) are more than maxEventBytes then; they
+	// are what the event is grouped and found by and stay whole, well
+	// under the 1 MiB that the server takes.
+	const mostOfCappedFields = 400 * 1024
+	first := srv.Envelopes(t)
+	if len(first) != 1 || len(first[0].Payload) > mostOfCappedFields || !utf8.Valid(first[0].Payload) {
+		t.Fatalf("expected one event of valid UTF-8 under %d bytes, got %d", mostOfCappedFields, len(first))
+	}
+	ev := first[0].Event
+	if note, _ := ev["extra"].(map[string]any)["_trimmed"].(string); !strings.HasPrefix(note, "source context dropped; extra dropped") {
+		t.Errorf("the event should be trimmed of what can go, got %q", note)
+	}
 
 	runes := func(v any) int { return utf8.RuneCountInString(fmt.Sprint(v)) }
 	if runes(ev["release"]) != 255 || runes(ev["environment"]) != 255 {
@@ -344,9 +357,9 @@ func TestEventFieldsAreCapped(t *testing.T) {
 	if got := runes(envelopes[2].Event["extra"].(map[string]any)["a"]); got != 4000 {
 		t.Errorf("extra strings are capped at 4000, got %d", got)
 	}
-	for i, env := range envelopes {
+	for i, env := range envelopes[1:] {
 		if len(env.Payload) > maxEventBytes {
-			t.Errorf("event %d is %d bytes, over the %d limit", i, len(env.Payload), maxEventBytes)
+			t.Errorf("event %d is %d bytes, over the %d limit", i+1, len(env.Payload), maxEventBytes)
 		}
 	}
 }
