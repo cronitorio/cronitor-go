@@ -261,3 +261,56 @@ func TestOneTimeCodesAreFilteredByName(t *testing.T) {
 		t.Errorf("cookies sent as %v", got)
 	}
 }
+
+// A header is filtered like a URL because of what its value holds, whatever
+// its name: proxies and applications pass URLs in headers of their own.
+func TestHeaderValuesThatHoldAURLAreFilteredLikeTheRequestURL(t *testing.T) {
+	srv := captureServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	for name, value := range map[string]string{
+		"X-Original-Url":    "https://cbuser:cb-secret-1@cb.example.test/cb?token=tok-secret-2&page=2",
+		"Origin":            "https://ada:hunter2@app.example.com",
+		"X-Original-Uri":    "/cb?token=tok-secret-3&page=2",
+		"X-Rewrite-Url":     "/cb?access_token=tok-secret-4#state",
+		"X-Unparsed":        "https://ada:hunter3@app.example.com/a%zz@b?api_key=k-secret-5",
+		"X-Note":            "see https://ada:hunter4@app.example.com/orders, then http://bob:hunter5@db.example.com:5432/",
+		"User-Agent":        "Mozilla/5.0 (compatible; examplebot/2.1; +http://www.example.com/bot.html?v=2)",
+		"X-Forwarded-Proto": "https",
+		"X-Path":            "/orders/7",
+		"Accept":            "text/html, */*;q=0.8",
+	} {
+		req.Header.Set(name, value)
+	}
+	req.Header["X-Callback"] = []string{"https://a.example.com/cb?token=tok-secret-6", "https://eve:hunter6@b.example.com/cb?sig=sig-secret-7&n=1"}
+	scope := NewScope()
+	scope.SetHTTPRequest(req)
+	CaptureMessage("m", withScope(scope))
+	envelopes := srv.Envelopes(t)
+	if len(envelopes) != 1 {
+		t.Fatalf("got %d events", len(envelopes))
+	}
+	sent := envelopes[0].Event["request"].(map[string]any)["headers"].(map[string]any)
+	for name, want := range map[string]string{
+		"X-Original-Url":    "https://cb.example.test/cb?token=" + filtered + "&page=2",
+		"Origin":            "https://app.example.com",
+		"X-Original-Uri":    "/cb?token=" + filtered + "&page=2",
+		"X-Rewrite-Url":     "/cb?access_token=" + filtered + "#state",
+		"X-Unparsed":        "https://app.example.com/a%zz@b?api_key=" + filtered,
+		"X-Note":            "see https://app.example.com/orders, then http://db.example.com:5432/",
+		"User-Agent":        "Mozilla/5.0 (compatible; examplebot/2.1; +http://www.example.com/bot.html?v=2)",
+		"X-Forwarded-Proto": "https",
+		"X-Path":            "/orders/7",
+		"Accept":            "text/html, */*;q=0.8",
+		"X-Callback":        "https://a.example.com/cb?token=" + filtered + ", https://b.example.com/cb?sig=" + filtered + "&n=1",
+	} {
+		if sent[name] != want {
+			t.Errorf("%s sent as %q, want %q", name, sent[name], want)
+		}
+	}
+	if payload := string(envelopes[0].Payload); strings.Contains(payload, "hunter") || strings.Contains(payload, "-secret-") {
+		t.Errorf("a credential of a header URL was sent: %s", payload)
+	}
+	if req.Header["X-Callback"][0] != "https://a.example.com/cb?token=tok-secret-6" {
+		t.Errorf("the headers of the request were changed: %v", req.Header["X-Callback"])
+	}
+}

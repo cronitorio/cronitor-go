@@ -189,21 +189,19 @@ func newRequestPayload(req *Request) *requestPayload {
 	}
 	for name, values := range req.Headers {
 		canonical := http.CanonicalHeaderKey(name)
-		value := strings.Join(values, ", ")
+		var value string
 		switch {
 		case canonical == "Cookie":
 			if SendDefaultPII {
-				out.Cookies = truncate(filterCookies(value), maxValueLength)
+				out.Cookies = truncate(filterCookies(strings.Join(values, ", ")), maxValueLength)
 			}
 			continue
 		case isSensitiveName(canonical):
 			value = filtered
-		case isClientAddressHeader(canonical):
-			if !SendDefaultPII {
-				continue
-			}
-		case canonical == "Referer":
-			value = filterURL(value)
+		case isClientAddressHeader(canonical) && !SendDefaultPII:
+			continue
+		default:
+			value = joinHeaderValues(values)
 		}
 		if out.Headers == nil {
 			out.Headers = map[string]string{}
@@ -225,21 +223,73 @@ func clientHost(addr string) string {
 	return addr
 }
 
-func stripUserinfo(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		if scheme, rest, ok := strings.Cut(raw, "://"); ok {
-			if at := strings.LastIndex(rest, "@"); at >= 0 && !strings.ContainsAny(rest[:at], "/?#") {
-				return scheme + "://" + rest[at+1:]
-			}
+// joinHeaderValues is the values of one header as one string. A value that
+// holds a URL is filtered like the URL of the request, whatever the name of
+// the header: Referer, Origin, X-Original-Url, X-Forwarded-Uri and the
+// headers applications make up.
+func joinHeaderValues(values []string) string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		if holdsURL(value) {
+			value = filterURL(value)
 		}
+		out[i] = value
+	}
+	return strings.Join(out, ", ")
+}
+
+// holdsURL reports whether a header value holds a URL: an absolute one
+// anywhere in it, or the path and query of one.
+func holdsURL(value string) bool {
+	return strings.Contains(value, "://") || (strings.HasPrefix(value, "/") && strings.Contains(value, "?"))
+}
+
+// stripUserinfo removes the userinfo of every URL in raw: what stands
+// between "://", or a leading "//", and the last "@" of the authority. It
+// reads raw as text, so it also works on a URL that does not parse and on
+// URLs inside other text.
+func stripUserinfo(raw string) string {
+	return replaceUserinfo(raw, "")
+}
+
+// replaceUserinfo puts replacement in the place of "userinfo@" in every URL
+// in raw. It reads each byte of raw once.
+func replaceUserinfo(raw, replacement string) string {
+	var out strings.Builder
+	rest := raw
+	start := 0
+	if strings.HasPrefix(rest, "//") {
+		start = 2
+	} else if i := strings.Index(rest, "://"); i >= 0 {
+		start = i + 3
+	} else {
 		return raw
 	}
-	if u.User == nil {
-		return raw
+	for {
+		end := start
+		at := -1
+		for end < len(rest) && !strings.ContainsRune("/?# \t\r\n\"'<>", rune(rest[end])) {
+			if rest[end] == '@' {
+				at = end
+			}
+			end++
+		}
+		if at >= 0 {
+			out.WriteString(rest[:start])
+			out.WriteString(replacement)
+			out.WriteString(rest[at+1 : end])
+		} else {
+			out.WriteString(rest[:end])
+		}
+		rest = rest[end:]
+		i := strings.Index(rest, "://")
+		if i < 0 {
+			break
+		}
+		start = i + 3
 	}
-	u.User = nil
-	return u.String()
+	out.WriteString(rest)
+	return out.String()
 }
 
 // filterURL is a URL from a header value, such as Referer, filtered like
@@ -250,10 +300,10 @@ func filterURL(raw string) string {
 	base, query, hasQuery := strings.Cut(rest, "?")
 	out := stripUserinfo(base)
 	if hasQuery {
-		out += "?" + filterQuery(query)
+		out += "?" + stripUserinfo(filterQuery(query))
 	}
 	if hasFragment {
-		out += "#" + filterQuery(fragment)
+		out += "#" + stripUserinfo(filterQuery(fragment))
 	}
 	return out
 }
