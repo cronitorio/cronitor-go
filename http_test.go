@@ -3,6 +3,7 @@ package cronitor
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -71,6 +72,68 @@ func TestRequestCarriesNoPersonalDataByDefault(t *testing.T) {
 	}
 	if ev["user"].(map[string]any)["ip_address"] != "192.0.2.1" {
 		t.Errorf("SendDefaultPII user %v", ev["user"])
+	}
+}
+
+// A message that a handler sends itself has the request, the route and what
+// the handler put on the scope, as a panic has. The next request has none
+// of it.
+func TestMessageInARequestHasTheRequestAndItsScope(t *testing.T) {
+	srv := captureServer(t)
+	var routed *http.Request
+	mux := http.NewServeMux()
+	mux.HandleFunc("/orders/", func(w http.ResponseWriter, r *http.Request) {
+		routed = r
+		id := strings.TrimPrefix(r.URL.Path, "/orders/")
+		if id == "7" {
+			SetTag("order", "7")
+			AddBreadcrumb(Breadcrumb{Category: "db", Message: "loaded order 7"})
+		}
+		CaptureMessage("slow order "+id, WithLevel(LevelWarning))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := Middleware(mux)
+	var events []parsedEnvelope
+	for i, id := range []string{"7", "8"} {
+		req := httptest.NewRequest(http.MethodGet, "/orders/"+id+"?x=1", nil)
+		req.Header.Set("Cookie", "theme=dark-7c1")
+		req.Header.Set("X-Forwarded-For", "198.51.100.9")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status %d", rec.Code)
+		}
+		if events = srv.Envelopes(t); len(events) != i+1 {
+			t.Fatalf("got %d events after request %d", len(events), i+1)
+		}
+		ev := events[i].Event
+		message, _ := ev["message"].(map[string]any)
+		sent, _ := ev["request"].(map[string]any)
+		if message["formatted"] != "slow order "+id || ev["level"] != "warning" {
+			t.Errorf("event %d: message %v level %v", i, ev["message"], ev["level"])
+		}
+		if sent["method"] != "GET" || sent["url"] != "http://example.com/orders/"+id || sent["query_string"] != "x=1" {
+			t.Errorf("event %d: request %v", i, sent)
+		}
+		if requestPattern(routed) != "" && ev["transaction"] != "GET /orders/" {
+			t.Errorf("event %d: transaction %v", i, ev["transaction"])
+		}
+		// No error, and neither the cookie nor an address of the client:
+		// 192.0.2.1 is the RemoteAddr of httptest.NewRequest.
+		for _, absent := range []string{`"exception"`, `"mechanism"`, `"stacktrace"`, "dark-7c1", "198.51.100.9", "192.0.2.1"} {
+			if strings.Contains(string(events[i].Payload), absent) {
+				t.Errorf("event %d has %s: %s", i, absent, events[i].Payload)
+			}
+		}
+	}
+	first, second := events[0].Event, events[1].Event
+	list, _ := first["breadcrumbs"].(map[string]any)
+	crumbs, _ := list["values"].([]any)
+	if tags, _ := first["tags"].(map[string]any); tags["order"] != "7" || len(crumbs) != 1 || crumbs[0].(map[string]any)["message"] != "loaded order 7" {
+		t.Errorf("the first event has tags %v breadcrumbs %v", first["tags"], first["breadcrumbs"])
+	}
+	if tags, _ := second["tags"].(map[string]any); tags["order"] != nil || second["breadcrumbs"] != nil {
+		t.Errorf("the second request has the tag or the breadcrumb of the first: tags %v breadcrumbs %v", second["tags"], second["breadcrumbs"])
 	}
 }
 
