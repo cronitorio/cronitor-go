@@ -15,8 +15,11 @@ on:
 permissions:
   contents: write # create the release tag on workflow_dispatch
 
+# One group for each tag (or branch, for a run started by hand). With one group for
+# the whole workflow, GitHub keeps only the newest waiting run, so pushing the eight
+# integration tags together cancelled most of their runs.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
