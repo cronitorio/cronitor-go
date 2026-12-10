@@ -83,14 +83,14 @@ func (h *slogHandler) record(ctx context.Context, record slog.Record) {
 	}
 	if record.Level >= h.breadcrumbs.Level() {
 		defer scope.AddBreadcrumb(Breadcrumb{
-			Type: "default", Category: "log", Message: record.Message,
+			Type: "default", Category: logCategory, Message: record.Message,
 			Level: level, Data: data, Timestamp: record.Time,
 		})
 	}
 	if h.events == nil || record.Level < h.events.Level() {
 		return
 	}
-	opts := []CaptureOption{WithLevel(level), WithExtra(data), WithContext(ctx)}
+	opts := []CaptureOption{WithLevel(level), WithExtra(data), WithContext(ctx), WithLogRecord()}
 	if err != nil {
 		CaptureException(err, opts...)
 		return

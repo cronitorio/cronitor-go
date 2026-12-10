@@ -89,7 +89,7 @@ func (h *Hook) Fire(entry *logrus.Entry) error {
 	if h.events == nil || entry.Level > *h.events {
 		return nil
 	}
-	opts := []cronitor.CaptureOption{cronitor.WithLevel(level), cronitor.WithExtra(data)}
+	opts := []cronitor.CaptureOption{cronitor.WithLevel(level), cronitor.WithExtra(data), cronitor.WithLogRecord()}
 	if entry.Context != nil {
 		opts = append(opts, cronitor.WithContext(entry.Context))
 	}

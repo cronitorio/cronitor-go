@@ -13,7 +13,9 @@ import (
 // collects on its own: request cookies, the client address, the forwarding
 // headers that hold it, and the values of query parameters, in the query
 // string of the request and in the URLs its headers hold. Without it a
-// query is sent as its names: "email=[Filtered]&page=[Filtered]". Data you
+// query is sent as its names: "email=[Filtered]&page=[Filtered]". Without
+// it, e-mail and IP addresses in log breadcrumbs and in events made from
+// log records are sent as "[Filtered]"; see WithLogRecord. Data you
 // set yourself, such as SetUser, is always sent. Credentials in headers,
 // cookies and query strings are filtered either way.
 var SendDefaultPII = false

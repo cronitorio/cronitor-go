@@ -77,6 +77,7 @@ type captureConfig struct {
 	ctx            context.Context
 	scope          *Scope
 	panicStack     []byte
+	logRecord      bool
 }
 
 // CaptureOption customises CaptureException and CaptureMessage.
@@ -139,6 +140,18 @@ func WithContext(ctx context.Context) CaptureOption {
 func WithStackTrace(trace []byte) CaptureOption {
 	return func(c *captureConfig) { c.panicStack = trace }
 }
+
+// WithLogRecord marks the event as made from a record of the application's
+// log output, for logging integrations: without SendDefaultPII, e-mail and
+// IP addresses in the text of a message event are sent as "[Filtered]", as
+// they are in log breadcrumbs. The slog handler and the logrus and zap
+// integrations set it.
+func WithLogRecord() CaptureOption {
+	return func(c *captureConfig) { c.logRecord = true }
+}
+
+// logCategory is the category of the breadcrumbs of log lines.
+const logCategory = "log"
 
 // withScope merges s into the event, as WithContext merges the scope of a
 // context.
@@ -220,7 +233,11 @@ func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg capt
 
 func captureMessage(message string, cfg captureConfig) string {
 	ev := newEvent(cfg, LevelInfo)
-	ev.Message = &eventMessage{Formatted: scrubbed(message, maxValueLength)}
+	text := scrubbed(message, maxValueLength)
+	if cfg.logRecord && !SendDefaultPII {
+		text = maskPersonalText(text)
+	}
+	ev.Message = &eventMessage{Formatted: text}
 	id, _ := submitEvent(ev)
 	return id
 }

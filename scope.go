@@ -118,6 +118,11 @@ func (s *Scope) SetContext(name string, values map[string]any) {
 
 // AddBreadcrumb records b on the scope. The scope keeps the last
 // MaxBreadcrumbs breadcrumbs.
+//
+// A breadcrumb of the category "log" is a line of the application's log
+// output, as the slog handler and the logrus and zap integrations record
+// them. Without SendDefaultPII, e-mail and IP addresses in its message and
+// in the strings of its data are sent as "[Filtered]".
 func (s *Scope) AddBreadcrumb(b Breadcrumb) {
 	if s == nil || MaxBreadcrumbs <= 0 {
 		return
@@ -136,6 +141,10 @@ func (s *Scope) AddBreadcrumb(b Breadcrumb) {
 	}
 	if b.Level != "" {
 		crumb.Level = normalizeLevel(b.Level, LevelInfo)
+	}
+	if b.Category == logCategory && !SendDefaultPII {
+		crumb.Message = maskPersonalText(crumb.Message)
+		maskPersonalData(crumb.Data)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

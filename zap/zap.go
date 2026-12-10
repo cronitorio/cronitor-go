@@ -83,7 +83,7 @@ func (c *core) Write(entry zapcore.Entry, fields []zapcore.Field) error {
 	if c.events == nil || entry.Level < *c.events {
 		return nil
 	}
-	opts := []cronitor.CaptureOption{cronitor.WithLevel(level), cronitor.WithExtra(enc.Fields)}
+	opts := []cronitor.CaptureOption{cronitor.WithLevel(level), cronitor.WithExtra(enc.Fields), cronitor.WithLogRecord()}
 	if err != nil {
 		cronitor.CaptureException(err, opts...)
 	} else {

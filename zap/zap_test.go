@@ -138,3 +138,28 @@ func TestCredentialFieldsAreFiltered(t *testing.T) {
 		t.Errorf("a credential was sent: %s", sent)
 	}
 }
+
+// Without SendDefaultPII, e-mail and IP addresses in log lines are masked:
+// in the breadcrumb and in the message of an event made from a log line.
+func TestPersonalDataInLogLinesIsMasked(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	events := zapcore.WarnLevel
+	log := zap.New(cronitorzap.NewCore(cronitorzap.Options{EventLevel: &events}))
+
+	cronitor.RunWithScope(cronitor.NewScope(), func() {
+		log.Info("signed in ada@example.test from 192.0.2.1", zap.String("who", "bob@example.test"))
+		log.Warn("no account for carl@example.test")
+	})
+
+	got := sink.Events(t)
+	if len(got) != 1 {
+		t.Fatalf("got %d events", len(got))
+	}
+	crumb := got[0]["breadcrumbs"].(map[string]any)["values"].([]any)[0].(map[string]any)
+	if crumb["message"] != "signed in [Filtered] from [Filtered]" || crumb["data"].(map[string]any)["who"] != "[Filtered]" {
+		t.Errorf("breadcrumb %v", crumb)
+	}
+	if msg := got[0]["message"].(map[string]any)["formatted"]; msg != "no account for [Filtered]" {
+		t.Errorf("message %v", msg)
+	}
+}
