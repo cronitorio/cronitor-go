@@ -252,7 +252,7 @@ Each integration module is versioned on its own and requires the core release th
 
 With Fiber v2 the route is set only on panics. Laravel Go recovers handler panics itself and hands every server error to its `Report` hook: `cronitorlaravel.Report` sends a panic as an unhandled `fatal` event with its stack from where the handler panicked, and an error returned with `web.Fail` as a handled error, both with the request and the route. A panic in background work (`r.Background`) is sent with the stack Laravel Go kept from where it panicked.
 
-Laravel Go runs the handler of a route on a goroutine of its own, to hold it to a time limit. Add `cronitorlaravel.Middleware{}` to the web and API stacks: it makes the request's scope the current one in the handler and sets the route as its transaction, so that the user, tags and breadcrumbs a handler sets stay with its request and the events a handler sends itself have the request and the route. Without it they go to the global scope and reach every later event.
+Laravel Go runs the handler of a route on a goroutine of its own, to hold it to a time limit. Add `cronitorlaravel.Middleware{}` to the web and API stacks: it makes the request's scope the current one in the handler and sets the route as its transaction, so that the user, tags and breadcrumbs a handler sets stay with its request and the events a handler sends itself have the request and the route. Without it they go to the global scope and reach every later event, of this request and of all others. `cronitorlaravel.Report` logs a warning to `cronitor.Logger`, once per process, when it gets an error of a routed request that did not pass through the middleware.
 
 ```go
 app, err := laravel.New(laravel.Options{
