@@ -30,7 +30,7 @@ jobs:
     # The core module: a v* tag, or a run started by hand.
     if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '/')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -84,9 +84,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${tag}" -m "Release ${tag}"
           git push origin "${tag}"
-      - name: Request pkg.go.dev index
-        continue-on-error: true
-        run: curl -sSf "https://proxy.golang.org/github.com/cronitorio/cronitor-go/v2/@v/v${{ steps.version.outputs.version }}.info"
+      # Not a request immediately after the push: the proxy keeps a "no such
+      # version" answer for about a minute, and the integration releases fail
+      # during that time. This step is green when an application can get the
+      # release, which is when the integration modules can be tagged.
+      - name: Wait until the module proxy serves the release
+        run: .github/scripts/wait-for-module.sh github.com/cronitorio/cronitor-go/v2 "v${{ steps.version.outputs.version }}"
 
   integration:
     # An integration module: a tag such as gin/v0.1.0 releases the module in
