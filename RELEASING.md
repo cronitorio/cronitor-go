@@ -17,7 +17,7 @@ The `replace` only works inside this repository. Go ignores it when the module i
 ## Order
 
 1. **Core.** Set `Version` in `version.go`, move the `Unreleased` section of `CHANGELOG.md` under the new version, and merge. Then run the `Release` workflow with that version (or push the tag `vX.Y.Z`). The workflow tests the core and every integration module at that commit, and refuses to tag when an integration module requires a core version newer than the one being released.
-2. **Check.** Re-run the `consumer` job of the `Test` workflow on `main`. Its log must say `MODE released` for every module: it has built each integration module without its `replace` directive, against the core version from the module proxy.
+2. **Check.** Wait until the `Release` run is green: its last step waits until the module proxy and the checksum database serve the new version. Do not tag an integration module before that; a build that asks for the version too early gets "unknown revision", and the proxy keeps that answer for about a minute. Then re-run the `consumer` job of the `Test` workflow on `main`. Its log must say `MODE released` for every module: it has built each integration module without its `replace` directive, against the core version from the module proxy.
 3. **Integrations.** Tag each integration module that changed, with the directory as the prefix:
 
    ```
