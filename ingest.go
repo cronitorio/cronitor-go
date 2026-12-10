@@ -579,7 +579,7 @@ func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) 
 	}
 
 	hosts := errorHosts(item.creds.base, strings.TrimSuffix(item.creds.url, "/e"))
-	resp, err := sendToHosts(hosts, func(base string, last bool) (*http.Response, error) {
+	resp, err := sendToHosts(hosts, func(base string, retry bool) (*http.Response, error) {
 		req, err := http.NewRequest(http.MethodPost, base+"/e", bytes.NewReader(body.Bytes()))
 		if err != nil {
 			return nil, err
@@ -589,7 +589,7 @@ func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) 
 		req.Header.Set("User-Agent", sdkName)
 		req.Header.Set("X-Sentry-Auth", fmt.Sprintf("Sentry sentry_key=%s, sentry_version=7, sentry_client=%s/%s", item.creds.key, sdkName, Version))
 
-		client := ingestClient(item.timeout, envelopeRetries, last)
+		client := ingestClient(item.timeout, envelopeRetries, retry)
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		return client.Do(req)
 	})

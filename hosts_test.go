@@ -45,15 +45,11 @@ func fakeNetwork(t *testing.T, status map[string]int) (requested func() []string
 	}
 }
 
-// basesOf is the base URL of each of urls, without those that repeat the one
-// before.
+// basesOf is the base URL of each of urls.
 func basesOf(urls []string) []string {
 	var out []string
 	for _, u := range urls {
-		base := u[:strings.Index(u, "/p/")]
-		if len(out) == 0 || out[len(out)-1] != base {
-			out = append(out, base)
-		}
+		out = append(out, u[:strings.Index(u, "/p/")])
 	}
 	return out
 }
@@ -119,18 +115,23 @@ func TestPingDoesNotFallBackFromAnHTTPError(t *testing.T) {
 	if !asError(err, &apiErr) || apiErr.StatusCode != 500 {
 		t.Fatalf("expected APIError with status 500, got %v", err)
 	}
-	if got := basesOf(requested()); !reflect.DeepEqual(got, []string{"https://ingest.monitor.io"}) {
+	// The first request and its three retries after a 5xx response.
+	const first = "https://ingest.monitor.io"
+	if got := basesOf(requested()); !reflect.DeepEqual(got, []string{first, first, first, first}) {
 		t.Fatalf("an HTTP error must not go to another host, got %v", got)
 	}
 }
 
 func TestIngestURLDecidesTheHosts(t *testing.T) {
+	// A host of a list gets one request. A host that is alone gets the
+	// request and its three retries.
+	const proxy, plain = "https://proxy.example.com", "http://ingest.monitor.io"
 	eu := []string{"https://eu.ingest.monitor.io", "https://eu.cronitor.link"}
 	for ingestURL, want := range map[string][]string{
 		"https://eu.ingest.monitor.io": eu,
 		"EU.Cronitor.Link/":            eu,
-		"https://proxy.example.com":    {"https://proxy.example.com"},
-		"http://ingest.monitor.io":     {"http://ingest.monitor.io"},
+		proxy:                          {proxy, proxy, proxy, proxy},
+		plain:                          {plain, plain, plain, plain},
 	} {
 		requested := fakeNetwork(t, nil)
 		APIKey = fakeAPIKey
@@ -154,8 +155,7 @@ func TestErrorEventFallsBackButNotToCronitorIO(t *testing.T) {
 	if !Flush(5 * time.Second) {
 		t.Fatal("the event was not sent within 5 seconds")
 	}
-	// The second host is the last one, so it gets the retry of a failed send.
-	want := []string{"https://ingest.monitor.io/e", "https://cronitor.link/e", "https://cronitor.link/e"}
+	want := []string{"https://ingest.monitor.io/e", "https://cronitor.link/e"}
 	if got := requested(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("want requests to %v, got %v", want, got)
 	}

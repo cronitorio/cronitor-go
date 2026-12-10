@@ -75,14 +75,16 @@ func rememberFallback(base string) {
 // sendToHosts calls send with each base URL of hosts in turn until one gets
 // an HTTP response, whatever its status, and returns what that call
 // returned. A call that fails without a response (the host cannot be
-// reached or does not answer in time) is followed by the next host; last
-// tells send that there is none. The fallback host, when it is in hosts, is
-// tried first. When a host after the first one tried answers, it becomes
-// the fallback host, unless it is the first of hosts: then there is none.
-func sendToHosts(hosts []string, send func(base string, last bool) (*http.Response, error)) (resp *http.Response, err error) {
+// reached or does not answer in time) is followed by the next host, and no
+// host gets the request twice: retry tells send whether to retry such a
+// failure on the same host, which it does only when base is the one host
+// there is. The fallback host, when it is in hosts, is tried first. When a
+// host after the first one tried answers, it becomes the fallback host,
+// unless it is the first of hosts: then there is none.
+func sendToHosts(hosts []string, send func(base string, retry bool) (*http.Response, error)) (resp *http.Response, err error) {
 	order := walkOrder(hosts)
 	for i, base := range order {
-		resp, err = send(base, i == len(order)-1)
+		resp, err = send(base, len(hosts) == 1)
 		if resp != nil {
 			if i > 0 {
 				if base == hosts[0] {

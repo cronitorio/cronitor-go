@@ -163,14 +163,14 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	}
 
 	query := m.pingParams(opts).Encode()
-	resp, err := sendToHosts(pingHosts(ingestBaseURL(IngestURL)), func(base string, last bool) (*http.Response, error) {
+	resp, err := sendToHosts(pingHosts(ingestBaseURL(IngestURL)), func(base string, retry bool) (*http.Response, error) {
 		req, err := http.NewRequest(http.MethodGet, m.pingURL(base, key), nil)
 		if err != nil {
 			return nil, err
 		}
 		req.URL.RawQuery = query
 		req.Header.Set("User-Agent", userAgent)
-		return ingestClient(ingestTimeout(), defaultMaxRetries, last).Do(req)
+		return ingestClient(ingestTimeout(), defaultMaxRetries, retry).Do(req)
 	})
 	if err != nil {
 		return &APIError{Err: withoutAPIKey(err, key)}

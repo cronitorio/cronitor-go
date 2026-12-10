@@ -28,7 +28,7 @@ type retryTransport struct {
 	maxRetries int
 	backoff    time.Duration
 	// failFast returns a transport error without a retry, for a request
-	// that has another host to go to.
+	// that has other hosts to go to; see sendToHosts.
 	failFast bool
 }
 
@@ -95,10 +95,11 @@ func newClient(timeout time.Duration, maxRetries int, backoff time.Duration) *ht
 }
 
 // ingestClient builds the client for one host of a ping or an error event;
-// see sendToHosts. A transport error is retried on the last host only.
-func ingestClient(timeout time.Duration, maxRetries int, last bool) *http.Client {
+// see sendToHosts. A transport error is retried only with retryErrors; a 5xx
+// response is retried either way.
+func ingestClient(timeout time.Duration, maxRetries int, retryErrors bool) *http.Client {
 	client := newClient(timeout, maxRetries, retryBackoff)
-	client.Transport.(*retryTransport).failFast = !last
+	client.Transport.(*retryTransport).failFast = !retryErrors
 	return client
 }
 
