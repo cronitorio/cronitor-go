@@ -288,6 +288,19 @@ By default events carry no personal data that the SDK collects on its own: no co
 
 The text of an error or a panic, of a message and of a breadcrumb, and every string value in extra data, contexts and breadcrumb data (such as the text of an error in a log field), is sent as written, except for three shapes of credentials, which are replaced with `[Filtered]` before the event leaves the process: the token after `Bearer` or `Basic`, the userinfo of a URL (`postgres://app:hunter2@db/shop`), and the value of `name=value` or `name: value`, bare or in quotes, when the name is that of a credential (`token=abc`, `"password": "hunter2"`, `Authorization: ...`). Other personal data in that text, such as an e-mail address, is not removed, with one exception: text from your log output. Without `SendDefaultPII`, e-mail addresses and IPv4 and IPv6 addresses are replaced with `[Filtered]` in the message of a log breadcrumb (category `log`, as the slog handler and the logrus and zap integrations record them), in the strings of its data, and in the message of an event made from a log record (`WithLogRecord`). Error text, `CaptureMessage` text, extra data, tags and the user are sent as you wrote them.
 
+To change or drop an event before it leaves the process, set `cronitor.BeforeSend`. It gets every error and message event (from `CaptureException`, `CaptureMessage`, panics, jobs and log records, each once; not telemetry pings) as the JSON object Cronitor receives, after the SDK's own filters, and an `EventHint` whose `Err` is the captured error. Return the event to send it, or `nil` to drop it:
+
+```go
+cronitor.BeforeSend = func(event map[string]any, hint cronitor.EventHint) map[string]any {
+	if extra, ok := event["extra"].(map[string]any); ok {
+		delete(extra, "customer_note")
+	}
+	return event
+}
+```
+
+A `BeforeSend` that panics, or returns what cannot be sent as an event, drops the event and logs a warning to `cronitor.Logger`; it never crashes the application.
+
 The SDK's own log lines (`cronitor.Logger`) are never sent as events, even when `cronitor.Logger` writes to a logger with one of the logging integrations.
 
 #### Testing
@@ -560,6 +573,7 @@ cronitor.Release = "2.4.1"
 | `cronitor.PanicFlushTimeout`  |                           | `2s`                             |
 | `cronitor.SendDefaultPII`     |                           | `false`                          |
 | `cronitor.MaxBreadcrumbs`     |                           | `100`                            |
+| `cronitor.BeforeSend`         |                           | `nil`                            |
 | `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
 | `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
 
@@ -572,6 +586,7 @@ cronitor.Release = "2.4.1"
 - `cronitor.PanicFlushTimeout`: how long a panic that is raised again (`RecoverAndRepanic`, `Go`, `Middleware`, the framework integrations) waits for its event. `0` turns the wait off. See [Web frameworks](#web-frameworks).
 - `cronitor.SendDefaultPII`: whether events carry cookies, client addresses and the values of query parameters. See [Personal data](#personal-data).
 - `cronitor.MaxBreadcrumbs`: how many breadcrumbs each scope keeps.
+- `cronitor.BeforeSend`: a function that changes or drops each event before it is sent. See [Personal data](#personal-data).
 - `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.

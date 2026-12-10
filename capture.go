@@ -224,7 +224,7 @@ func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg capt
 	}
 	ev := newEvent(cfg, LevelError)
 	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, frames)}
-	id, done := submitEvent(ev)
+	id, done := submitEvent(ev, EventHint{Err: err})
 	if id != "" {
 		markCaptured(err)
 	}
@@ -238,12 +238,16 @@ func captureMessage(message string, cfg captureConfig) string {
 		text = maskPersonalText(text)
 	}
 	ev.Message = &eventMessage{Formatted: text}
-	id, _ := submitEvent(ev)
+	id, _ := submitEvent(ev, EventHint{})
 	return id
 }
 
-func submitEvent(ev *event) (string, <-chan struct{}) {
+// submitEvent runs BeforeSend on ev and queues what it returns.
+func submitEvent(ev *event, hint EventHint) (string, <-chan struct{}) {
 	if ev.EventID == "" || writingSDKLog() {
+		return "", nil
+	}
+	if ev = applyBeforeSend(ev, hint); ev == nil {
 		return "", nil
 	}
 	done, ok := ingest.submitTracked(ev)

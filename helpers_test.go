@@ -30,6 +30,7 @@ func resetSettings() {
 	PanicFlushTimeout = DefaultPanicFlushTimeout
 	MonitorAPIURL = DefaultMonitorAPIURL
 	Logger = log.New(io.Discard, "", 0)
+	BeforeSend = nil
 	resetIngest()
 }
 
