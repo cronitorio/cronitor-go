@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// panicFlushWait is how long a panic that is re-raised waits for its event
-// to be sent, so it is not lost when the panic ends the process.
-var panicFlushWait = 2 * time.Second
-
 // Recover captures a panic as an unhandled fatal event and stops it. Defer
 // it directly; called from another deferred function it recovers nothing:
 //
@@ -28,10 +24,11 @@ func RecoverWithContext(ctx context.Context, opts ...CaptureOption) {
 	}
 }
 
-// RecoverAndRepanic captures a panic like Recover, waits up to 2 seconds for
-// the event to be sent, and panics again with the same value, so the program
-// behaves as if it was not there. Defer it directly. A panic it raises again
-// is not captured a second time by an outer Recover or RecoverAndRepanic.
+// RecoverAndRepanic captures a panic like Recover, waits up to
+// PanicFlushTimeout (2 seconds by default) for the event to be sent, and
+// panics again with the same value, so the program behaves as if it was not
+// there. Defer it directly. A panic it raises again is not captured a second
+// time by an outer Recover or RecoverAndRepanic.
 func RecoverAndRepanic(opts ...CaptureOption) {
 	if value := recover(); value != nil {
 		capturePanic(value, true, newCaptureConfig(opts))
@@ -63,15 +60,12 @@ func CapturePanic(value any, opts ...CaptureOption) (id string) {
 }
 
 // Go runs fn on a new goroutine that shares the calling goroutine's request
-// scope. A panic in fn is captured like RecoverAndRepanic and then crashes
-// the program, as it would without Go.
+// scope, and keeps it when the request has ended and the calling goroutine
+// serves another one. A goroutine started with a go statement has the
+// global scope instead. A panic in fn is captured like RecoverAndRepanic and
+// then crashes the program, as it would without Go.
 func Go(fn func()) {
-	scope := boundScope()
-	go func() {
-		defer bindScope(scope)()
-		defer RecoverAndRepanic()
-		fn()
-	}()
+	go (&binding{scope: boundScope(), fn: fn}).call()
 }
 
 func capturePanic(value any, wait bool, cfg captureConfig) {
@@ -79,10 +73,11 @@ func capturePanic(value any, wait bool, cfg captureConfig) {
 	defer recoverCapture(&id)
 	var done <-chan struct{}
 	id, done = capturePanicTracked(value, cfg)
-	if !wait || done == nil {
+	timeout := PanicFlushTimeout
+	if !wait || done == nil || timeout <= 0 {
 		return
 	}
-	timer := time.NewTimer(panicFlushWait)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-done:
@@ -99,7 +94,7 @@ func capturePanicTracked(value any, cfg captureConfig) (string, <-chan struct{})
 		return "", nil
 	}
 	all := currentStack().runtimeFrames()
-	if raisedAgain(all) {
+	if raisedAgain(all) || cfg.scope.panicSent(value) {
 		return "", nil
 	}
 	if cfg.level == "" {
@@ -111,7 +106,11 @@ func capturePanicTracked(value any, cfg captureConfig) (string, <-chan struct{})
 			frames = panicFrames(parsed)
 		}
 	}
-	return captureExceptionTracked(panicAsError(value), frames, mechanism{Type: "panic", Handled: false}, cfg)
+	id, done := captureExceptionTracked(panicAsError(value), frames, mechanism{Type: "panic", Handled: false}, cfg)
+	if id != "" {
+		cfg.scope.markPanicSent(value)
+	}
+	return id, done
 }
 
 // panicFrames is the stack of all, newest first, from where the panic being

@@ -31,9 +31,16 @@ var (
 	runningJobs atomic.Int64
 )
 
+// goroutineIDReads counts the calls of goroutineID.
+var goroutineIDReads atomic.Int64
+
 // goroutineID is the id of the calling goroutine, read from the first line
 // of its stack trace ("goroutine 18 [running]:"), or 0 if it cannot be read.
+// Formatting the trace takes about 10 microseconds, so the id is only read
+// while a job is running or the SDK writes a log line, never to find the
+// scope of a request; see marks.go.
 func goroutineID() uint64 {
+	goroutineIDReads.Add(1)
 	var buf [64]byte
 	line := bytes.TrimPrefix(buf[:runtime.Stack(buf[:], false)], []byte("goroutine "))
 	end := bytes.IndexByte(line, ' ')
@@ -218,35 +225,4 @@ func writingSDKLog() bool {
 	sdkLogMu.Lock()
 	defer sdkLogMu.Unlock()
 	return sdkLogGIDs[gid] > 0
-}
-
-// creatorGoroutineID is the id of the goroutine that started the calling
-// one, read from the "created by ... in goroutine N" line that ends its
-// stack trace, or 0.
-func creatorGoroutineID() uint64 {
-	buf := make([]byte, 4096)
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		if len(buf) >= 1<<20 {
-			return 0
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	at := bytes.LastIndex(buf, []byte(" in goroutine "))
-	if at < 0 || !bytes.Contains(buf[bytes.LastIndexByte(buf[:at], '\n')+1:at], []byte("created by ")) {
-		return 0
-	}
-	digits := buf[at+len(" in goroutine "):]
-	if end := bytes.IndexByte(digits, '\n'); end >= 0 {
-		digits = digits[:end]
-	}
-	id, err := strconv.ParseUint(string(bytes.TrimSpace(digits)), 10, 64)
-	if err != nil {
-		return 0
-	}
-	return id
 }

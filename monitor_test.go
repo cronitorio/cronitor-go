@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -233,5 +234,52 @@ func TestPauseWithoutAPIKeyIsNoOp(t *testing.T) {
 	}
 	if len(srv.Requests()) != 0 || !strings.Contains(logs.String(), "No API key") {
 		t.Fatal("pause without api key should log and skip the request")
+	}
+}
+
+// Printing a monitor, as a log line or a debugger does, shows that it has a
+// key of its own and not the key.
+func TestFormattingAMonitorLeavesOutItsAPIKey(t *testing.T) {
+	const ownKey = "b7d2b7d2b7d2b7d2b7d2b7d2b7d2b7d2"
+	m := NewMonitor("nightly-export", WithAPIKey(ownKey), WithEnv("staging"))
+	shown := map[string]string{
+		"%v":           fmt.Sprintf("%v", m),
+		"%+v":          fmt.Sprintf("%+v", m),
+		"%#v":          fmt.Sprintf("%#v", m),
+		"%s":           fmt.Sprintf("%s", m),
+		"%q":           fmt.Sprintf("%q", m),
+		"%x":           fmt.Sprintf("%x", m),
+		"%d":           fmt.Sprintf("%d", m),
+		"Sprint":       fmt.Sprint(m),
+		"in a slice":   fmt.Sprintf("%+v", []*Monitor{m}),
+		"in a struct":  fmt.Sprintf("%#v", struct{ M *Monitor }{m}),
+		"in a map":     fmt.Sprintf("%v", map[string]any{"m": m}),
+		"as an error":  fmt.Errorf("ping of %+v failed", m).Error(),
+		"with a width": fmt.Sprintf("%-80v|", m),
+	}
+	for verb, text := range shown {
+		if strings.Contains(text, ownKey) || strings.Contains(text, fmt.Sprintf("%x", ownKey)) {
+			t.Errorf("%s shows the api key: %s", verb, text)
+		}
+	}
+	if got, want := shown["%+v"], "&{Key:nightly-export apiKey:"+filtered+" apiVersion: env:staging}"; got != want {
+		t.Errorf("%%+v is %s, want %s", got, want)
+	}
+	if got, want := shown["%#v"], `&cronitor.Monitor{Key:"nightly-export", apiKey:"`+filtered+`", apiVersion:"", env:"staging"}`; got != want {
+		t.Errorf("%%#v is %s, want %s", got, want)
+	}
+	if got, want := shown["%v"], "&{nightly-export "+filtered+"  staging}"; got != want {
+		t.Errorf("%%v is %s, want %s", got, want)
+	}
+
+	// A monitor that uses the package-level key has none of its own.
+	APIKey = fakeAPIKey
+	defer resetSettings()
+	if got, want := fmt.Sprintf("%+v", NewMonitor("nightly-export")), "&{Key:nightly-export apiKey: apiVersion: env:}"; got != want {
+		t.Errorf("%%+v is %s, want %s", got, want)
+	}
+	var none *Monitor
+	if got := fmt.Sprintf("%+v %v", none, none); got != "<nil> <nil>" {
+		t.Errorf("a nil monitor is shown as %s", got)
 	}
 }

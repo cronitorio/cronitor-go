@@ -127,8 +127,10 @@ func TestOversizedEventIsTrimmedInSteps(t *testing.T) {
 		if err != nil {
 			t.Fatalf("eventBytes failed: %v", err)
 		}
-		if len(payload) > maxEventBytes {
-			t.Fatalf("event is %d bytes, over the %d limit", len(payload), maxEventBytes)
+		// The server stores 256 KiB of an event and above that removes
+		// parts of it in an order of its own; the SDK stays under it.
+		if len(payload) > 200*1024 {
+			t.Fatalf("event is %d bytes, over 200 KB", len(payload))
 		}
 		var out map[string]any
 		if err := json.Unmarshal(payload, &out); err != nil {
@@ -146,31 +148,49 @@ func TestOversizedEventIsTrimmedInSteps(t *testing.T) {
 		t.Errorf("a small event should be sent unchanged, got extra %v", extra)
 	}
 
-	noContext := decode(sizedEvent(10, 100, strings.Repeat("x", 600), map[string]any{"rows": 3}))
+	// 400 KB: the server would cut this one itself.
+	noContext := decode(sizedEvent(10, 100, strings.Repeat("x", 60), map[string]any{"rows": 3}))
 	first := frames(noContext, 0)[0].(map[string]any)
-	if _, ok := first["pre_context"]; ok || first["context_line"] != strings.Repeat("x", 600) || len(frames(noContext, 0)) != 100 {
+	if _, ok := first["pre_context"]; ok || first["context_line"] != strings.Repeat("x", 60) || len(frames(noContext, 0)) != 100 {
 		t.Errorf("source context should be dropped first and the context line kept, got %v", first)
 	}
-	if got := noContext["extra"].(map[string]any); got["rows"] != float64(3) || got["_trimmed"] != "source context dropped: event over 900 KB" {
+	if got := noContext["extra"].(map[string]any); got["rows"] != float64(3) || got["_trimmed"] != "source context dropped: event over 200 KB" {
 		t.Errorf("unexpected extra after dropping source context: %v", got)
 	}
 
 	noExtra := decode(&event{EventID: strings.Repeat("a", 32), Message: &eventMessage{Formatted: "hi"},
 		Extra: map[string]any{"blob": strings.Repeat("x", 2000000), "rows": 3}})
-	if got := noExtra["extra"].(map[string]any); len(got) != 1 || got["_trimmed"] != "extra dropped: event over 900 KB" {
+	if got := noExtra["extra"].(map[string]any); len(got) != 1 || got["_trimmed"] != "extra dropped: event over 200 KB" {
 		t.Errorf("a huge extra should be dropped, got %v", got)
 	}
 
-	original := sizedEvent(10, 100, strings.Repeat("x", 1000), map[string]any{"rows": 3})
+	original := sizedEvent(10, 100, strings.Repeat("x", 600), map[string]any{"rows": 3})
 	cut := decode(original)
 	for i := 0; i < 10; i++ {
 		got := frames(cut, i)
 		if len(got) != 20 || got[0].(map[string]any)["function"] != "f80" || got[19].(map[string]any)["function"] != "f99" {
 			t.Fatalf("exception %d should keep its last 20 frames, got %d", i, len(got))
 		}
+		if got[19].(map[string]any)["context_line"] != strings.Repeat("x", 600) {
+			t.Fatalf("exception %d should keep the source line of its frames", i)
+		}
 	}
-	wantNote := "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 900 KB"
+	wantNote := "source context dropped; extra dropped; frames cut to the last 20 per exception: event over 200 KB"
 	if got := cut["extra"].(map[string]any); len(got) != 1 || got["_trimmed"] != wantNote {
+		t.Errorf("unexpected trim note: %v", got)
+	}
+
+	// 20 frames of 10 errors with the longest source lines are still over
+	// 200 KB; the lines go last.
+	noLines := decode(sizedEvent(10, 100, strings.Repeat("x", 1000), map[string]any{"rows": 3}))
+	for i := 0; i < 10; i++ {
+		got := frames(noLines, i)
+		last := got[len(got)-1].(map[string]any)
+		if _, ok := last["context_line"]; ok || len(got) != 20 || last["function"] != "f99" || last["lineno"] != float64(100) {
+			t.Fatalf("exception %d should keep 20 frames without their source lines, got %d: %v", i, len(got), last)
+		}
+	}
+	if got := noLines["extra"].(map[string]any); got["_trimmed"] != wantNote[:strings.Index(wantNote, ":")]+"; source lines dropped: event over 200 KB" {
 		t.Errorf("unexpected trim note: %v", got)
 	}
 	if len(original.Extra) != 1 || len(original.Exception.Values[0].Stacktrace.Frames) != 100 || original.Exception.Values[0].Stacktrace.Frames[0].PreContext == nil {

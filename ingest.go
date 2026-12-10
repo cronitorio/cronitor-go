@@ -25,9 +25,10 @@ const (
 	envelopeRetries = 1
 	maxRetryAfter   = 60 * time.Second
 
-	// The server drops event items over 1 MB; larger events are trimmed to
-	// maxEventBytes.
-	maxEventBytes = 900 * 1024
+	// The server stores 256 KiB of an event and removes parts of a larger
+	// one in an order of its own (it keeps the source context and cuts
+	// frames); larger events are trimmed here to maxEventBytes.
+	maxEventBytes = 200 * 1024
 	trimmedFrames = 20
 
 	eventContentType = "application/json"
@@ -199,12 +200,14 @@ var eventTrims = []struct {
 	{"extra dropped", dropExtra},
 	{"request headers and cookies dropped", dropRequestHeaders},
 	{fmt.Sprintf("frames cut to the last %d per exception", trimmedFrames), keepLastFrames},
+	{"source lines dropped", dropSourceLines},
 }
 
 // eventBytes encodes ev, trimmed to at most maxEventBytes. An oversized event
 // loses its breadcrumbs, then every frame's surrounding source lines, then
 // extra and custom contexts, then request headers and cookies, then all but the
-// last 20 frames of each exception; extra["_trimmed"] says what was dropped.
+// last 20 frames of each exception, then the source line of each frame;
+// extra["_trimmed"] says what was dropped.
 // ev itself is not changed.
 func eventBytes(ev *event) ([]byte, error) {
 	payload, err := jsonBytes(ev)
@@ -312,6 +315,19 @@ func keepLastFrames(ev *event) bool {
 		}
 	}
 	return cut
+}
+
+func dropSourceLines(ev *event) bool {
+	dropped := false
+	for _, st := range ownFrames(ev) {
+		for i := range st.Frames {
+			if st.Frames[i].ContextLine != "" {
+				st.Frames[i].ContextLine = ""
+				dropped = true
+			}
+		}
+	}
+	return dropped
 }
 
 // newEventID returns a random UUID (version 4) as 32 hex characters.

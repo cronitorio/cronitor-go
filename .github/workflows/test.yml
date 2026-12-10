@@ -5,13 +5,53 @@ on:
   push:
     branches:
       - main
+  # No branch filter: a pull request stacked on another branch is tested too.
   pull_request:
-    branches:
-      - main
+  workflow_dispatch:
+  schedule:
+    # Mondays 04:17 UTC: the latest-frameworks job.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Fail when a go.mod asks for a newer Go than the job set up, instead of
+  # downloading that toolchain and testing with it.
+  GOTOOLCHAIN: local
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Check formatting (every module)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "${unformatted}" ]; then
+            echo "Not formatted with gofmt:"; echo "${unformatted}"; exit 1
+          fi
+      - name: Every module directory is tested
+        run: |
+          # The module list of the integrations job is written by hand; fail
+          # when a go.mod is added without adding it there.
+          found="$(find . -mindepth 2 -name go.mod -not -path './.git/*' -exec dirname {} \; | sed 's|^\./||' | sort | tr '\n' ' ')"
+          listed="$(sed -n 's/^ *module: \[\(.*\)\]$/\1/p' .github/workflows/test.yml | head -1 | tr -d ',' | tr ' ' '\n' | sort | tr '\n' ' ')"
+          echo "found:  ${found}"; echo "listed: ${listed}"
+          [ "${found}" = "${listed}" ]
+
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -25,20 +65,23 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
       - name: Vet
         run: go vet ./...
       - name: Run Tests
-        run: go test -race ./...
+        run: go test -race -shuffle=on ./...
+      - name: go.mod and go.sum are tidy
+        if: matrix.go-version == '1.27'
+        run: go mod tidy -diff
 
   integrations:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         module: [gin, echo, echov5, fiber, fiberv3, laravel, logrus, zap]
-        go-version: ["1.26", "1.27"]
+        # go.mod: the minimum Go the module declares in its go directive.
+        go-version: ["go.mod", "1.26", "1.27"]
         exclude:
           # go.laravel.com needs Go 1.27.
           - module: laravel
@@ -49,10 +92,70 @@ jobs:
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go-version }}
+          go-version: ${{ matrix.go-version != 'go.mod' && matrix.go-version || '' }}
+          go-version-file: ${{ matrix.go-version == 'go.mod' && format('{0}/go.mod', matrix.module) || '' }}
+          cache-dependency-path: ${{ matrix.module }}/go.sum
       - name: Vet
         working-directory: ${{ matrix.module }}
         run: go vet ./...
       - name: Run Tests
         working-directory: ${{ matrix.module }}
         run: go test -race ./...
+      - name: go.mod and go.sum are tidy
+        if: matrix.go-version == '1.27'
+        working-directory: ${{ matrix.module }}
+        run: go mod tidy -diff
+
+  # What an application gets: the integration module as a dependency, where
+  # its replace directive is ignored and the core module is the version in
+  # its require line. The script says in its log which of its two modes ran:
+  # "released" builds against the published core version; "pre-release"
+  # (the required core version is not tagged yet, see RELEASING.md) builds a
+  # scratch application against this checkout.
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [gin, echo, echov5, fiber, fiberv3, laravel, logrus, zap]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Build as a dependency of an application
+        run: .github/scripts/consumer-build.sh "${{ matrix.module }}"
+
+  # The go.mod files pin the oldest framework version each module supports.
+  # Users get the newest one, so test against it once a week.
+  latest-frameworks:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {module: gin, framework: github.com/gin-gonic/gin}
+          - {module: echo, framework: github.com/labstack/echo/v4}
+          - {module: echov5, framework: github.com/labstack/echo/v5}
+          - {module: fiber, framework: github.com/gofiber/fiber/v2}
+          - {module: fiberv3, framework: github.com/gofiber/fiber/v3}
+          - {module: laravel, framework: go.laravel.com}
+          - {module: logrus, framework: github.com/sirupsen/logrus}
+          - {module: zap, framework: go.uber.org/zap}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Test against the latest ${{ matrix.framework }}
+        working-directory: ${{ matrix.module }}
+        run: |
+          go get ${{ matrix.framework }}@latest
+          go mod tidy
+          go vet ./...
+          go test -race ./...

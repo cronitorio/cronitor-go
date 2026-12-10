@@ -16,17 +16,20 @@ import (
 // re-panics, so register New after the recover middleware:
 //
 //	app.Use(recover.New(), cronitorfiberv3.New())
-func New() fiber.Handler {
-	return func(c fiber.Ctx) (err error) {
-		scope := cronitor.NewScope()
-		c.SetContext(cronitor.ContextWithScope(c.Context(), scope))
-		scope.SetRequest(request(c))
-		if route := endpoint(c); route != "" {
-			scope.SetTransaction(strings.Clone(c.Method() + " " + route))
-		}
-		cronitor.RunWithScope(scope, func() { err = c.Next() })
-		return err
+func New() fiber.Handler { return handle }
+
+// handle is a function of this package, not a closure made in New: New is
+// inlined into the application, and a closure would be compiled as one of
+// the application's own functions and show up in its stack traces.
+func handle(c fiber.Ctx) (err error) {
+	scope := cronitor.NewScope()
+	c.SetContext(cronitor.ContextWithScope(c.Context(), scope))
+	scope.SetRequest(request(c))
+	if route := endpoint(c); route != "" {
+		scope.SetTransaction(strings.Clone(c.Method() + " " + route))
 	}
+	cronitor.RunWithScope(scope, func() { err = c.Next() })
+	return err
 }
 
 func endpoint(c fiber.Ctx) string {
@@ -47,7 +50,7 @@ func request(c fiber.Ctx) cronitor.Request {
 	}
 	return cronitor.Request{
 		Method:      strings.Clone(c.Method()),
-		URL:         strings.Clone(c.Scheme() + "://" + c.Hostname() + c.Path()),
+		URL:         strings.Clone(c.Scheme() + "://" + c.Host() + c.Path()),
 		QueryString: string(c.Request().URI().QueryString()),
 		Headers:     headers,
 		RemoteAddr:  strings.Clone(c.IP()),

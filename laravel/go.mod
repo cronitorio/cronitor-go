@@ -3,7 +3,7 @@ module github.com/cronitorio/cronitor-go/laravel
 go 1.27
 
 require (
-	github.com/cronitorio/cronitor-go/v2 v2.0.1
+	github.com/cronitorio/cronitor-go/v2 v2.1.0
 	go.laravel.com v0.3.0
 )
 

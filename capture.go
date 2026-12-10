@@ -77,6 +77,7 @@ type captureConfig struct {
 	ctx            context.Context
 	scope          *Scope
 	panicStack     []byte
+	logRecord      bool
 }
 
 // CaptureOption customises CaptureException and CaptureMessage.
@@ -106,7 +107,8 @@ func WithTags(tags map[string]string) CaptureOption {
 
 // WithExtra attaches arbitrary data to the event. Values are copied when the
 // event is captured: strings are cut to 4000 characters and nesting to 10
-// levels.
+// levels. A value whose key looks like a credential ("password", "token",
+// "api_key"), at any depth, is sent as "[Filtered]".
 func WithExtra(extra map[string]any) CaptureOption {
 	return func(c *captureConfig) { c.extra = extra }
 }
@@ -132,10 +134,24 @@ func WithContext(ctx context.Context) CaptureOption {
 // WithStackTrace gives a panic event the stack in trace, a goroutine stack
 // trace as runtime/debug.Stack formats it, for a panic a framework recovered
 // and reports after its deferred function returned. A panic captured while
-// it is still unwinding keeps the stack it is captured with.
+// it is still unwinding keeps the stack it is captured with. The source
+// lines around each frame are read from the files the trace names, when
+// they are Go source files (".go") on this machine.
 func WithStackTrace(trace []byte) CaptureOption {
 	return func(c *captureConfig) { c.panicStack = trace }
 }
+
+// WithLogRecord marks the event as made from a record of the application's
+// log output, for logging integrations: without SendDefaultPII, e-mail and
+// IP addresses in the text of a message event are sent as "[Filtered]", as
+// they are in log breadcrumbs. The slog handler and the logrus and zap
+// integrations set it.
+func WithLogRecord() CaptureOption {
+	return func(c *captureConfig) { c.logRecord = true }
+}
+
+// logCategory is the category of the breadcrumbs of log lines.
+const logCategory = "log"
 
 // withScope merges s into the event, as WithContext merges the scope of a
 // context.
@@ -208,7 +224,7 @@ func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg capt
 	}
 	ev := newEvent(cfg, LevelError)
 	ev.Exception = &exceptionList{Values: exceptionValues(err, mech, frames)}
-	id, done := submitEvent(ev)
+	id, done := submitEvent(ev, EventHint{Err: err})
 	if id != "" {
 		markCaptured(err)
 	}
@@ -217,13 +233,21 @@ func captureExceptionTracked(err error, frames []frame, mech mechanism, cfg capt
 
 func captureMessage(message string, cfg captureConfig) string {
 	ev := newEvent(cfg, LevelInfo)
-	ev.Message = &eventMessage{Formatted: truncate(message, maxValueLength)}
-	id, _ := submitEvent(ev)
+	text := scrubbed(message, maxValueLength)
+	if cfg.logRecord && !SendDefaultPII {
+		text = maskPersonalText(text)
+	}
+	ev.Message = &eventMessage{Formatted: text}
+	id, _ := submitEvent(ev, EventHint{})
 	return id
 }
 
-func submitEvent(ev *event) (string, <-chan struct{}) {
+// submitEvent runs BeforeSend on ev and queues what it returns.
+func submitEvent(ev *event, hint EventHint) (string, <-chan struct{}) {
 	if ev.EventID == "" || writingSDKLog() {
+		return "", nil
+	}
+	if ev = applyBeforeSend(ev, hint); ev == nil {
 		return "", nil
 	}
 	done, ok := ingest.submitTracked(ev)
@@ -258,12 +282,16 @@ func newEvent(cfg captureConfig, defaultLevel Level) *event {
 		env = Environment
 	}
 
-	scopes := []*Scope{globalScope, boundScope()}
+	scopes := []*Scope{globalScope}
+	current := currentBinding()
+	if current != nil {
+		scopes = append(scopes, current.scope)
+	}
 	if cfg.ctx != nil {
 		scopes = append(scopes, ScopeFromContext(cfg.ctx))
 	}
 	scopes = append(scopes, cfg.scope)
-	snap := snapshot(scopes)
+	snap := snapshot(scopes, current)
 
 	tags := make(map[string]string, len(cfg.tags)+len(snap.tags)+2)
 	if monitor != "" {
@@ -345,7 +373,7 @@ func exceptionValues(err error, mech mechanism, frames []frame) []exceptionValue
 		}
 		value := exceptionValue{
 			Type:      truncate(typ, maxTypeLength),
-			Value:     truncate(errorText(chain[i]), maxValueLength),
+			Value:     scrubbed(errorText(chain[i]), maxValueLength),
 			Module:    module,
 			Mechanism: mech,
 		}
@@ -476,7 +504,8 @@ func callText(method func() string) (text string, ok bool) {
 
 // safeExtra copies extra into plain JSON values: maps, slices, strings,
 // numbers, booleans and nil. The copy cannot fail to encode, whatever extra
-// holds, and holds at most about maxEventBytes of data.
+// holds, and holds at most about maxEventBytes of data. A value whose key,
+// at any depth, is the name of a credential is replaced with "[Filtered]".
 func safeExtra(extra map[string]any) map[string]any {
 	out := make(map[string]any, len(extra))
 	c := &extraCopier{budget: maxEventBytes}
@@ -484,9 +513,23 @@ func safeExtra(extra map[string]any) map[string]any {
 		if c.budget <= 0 {
 			break
 		}
+		if isSensitiveKey(key) {
+			out[c.text(key)] = c.text(filtered)
+			continue
+		}
 		out[c.text(key)] = c.topLevel(value)
 	}
 	return out
+}
+
+// isSensitiveKey is isSensitiveName for the keys of extra data, contexts
+// and breadcrumb data, and the names of struct fields in them. A key can be
+// any text, so only its first maxFieldLength bytes are looked at.
+func isSensitiveKey(key string) bool {
+	if len(key) > maxFieldLength {
+		key = key[:maxFieldLength]
+	}
+	return isSensitiveName(key)
 }
 
 type extraCopier struct {
@@ -498,6 +541,12 @@ func (c *extraCopier) text(s string) string {
 	s = truncate(s, maxValueLength)
 	c.budget -= len(s) + 8
 	return s
+}
+
+// value is text for a string that is a value, not a key: credentials in it
+// are scrubbed as they are in the text of an error.
+func (c *extraCopier) value(s string) string {
+	return c.text(scrubbed(s, maxValueLength))
 }
 
 func (c *extraCopier) topLevel(value any) (out any) {
@@ -517,11 +566,11 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		switch x := v.Interface().(type) {
 		case error:
 			if text, ok := callText(x.Error); ok {
-				return c.text(text)
+				return c.value(text)
 			}
 		case fmt.Stringer:
 			if text, ok := callText(x.String); ok {
-				return c.text(text)
+				return c.value(text)
 			}
 		}
 	}
@@ -542,7 +591,7 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 	case reflect.Complex64, reflect.Complex128:
 		return fmt.Sprint(v.Complex())
 	case reflect.String:
-		return c.text(v.String())
+		return c.value(v.String())
 	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() {
 			return nil
@@ -560,7 +609,12 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		}
 		out := map[string]any{}
 		for iter := v.MapRange(); c.budget > 0 && iter.Next(); {
-			out[c.text(keyText(iter.Key()))] = c.copy(iter.Value(), depth+1)
+			key := keyText(iter.Key())
+			if isSensitiveKey(key) {
+				out[c.text(key)] = c.text(filtered)
+				continue
+			}
+			out[c.text(key)] = c.copy(iter.Value(), depth+1)
 		}
 		return out
 	case reflect.Slice, reflect.Array:
@@ -568,7 +622,7 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 			return nil
 		}
 		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
-			return c.text(strings.ToValidUTF8(string(v.Bytes()), "�"))
+			return c.value(strings.ToValidUTF8(string(v.Bytes()), "�"))
 		}
 		if depth >= maxExtraDepth {
 			return placeholder(v)
@@ -584,7 +638,12 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		}
 		out := map[string]any{}
 		for i := 0; i < v.NumField() && c.budget > 0; i++ {
-			if field := v.Type().Field(i); field.IsExported() {
+			field := v.Type().Field(i)
+			switch {
+			case !field.IsExported():
+			case isSensitiveKey(field.Name):
+				out[field.Name] = c.text(filtered)
+			default:
 				out[field.Name] = c.copy(v.Field(i), depth+1)
 			}
 		}

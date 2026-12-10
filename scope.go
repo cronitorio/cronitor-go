@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -51,6 +50,9 @@ type Scope struct {
 	request     *Request
 	httpRequest *httpRequestRef
 	transaction string
+	// sentPanic identifies the last panic value sent with this scope by
+	// RunWithScope, when it can be compared safely (see identity).
+	sentPanic any
 }
 
 type breadcrumb struct {
@@ -116,6 +118,11 @@ func (s *Scope) SetContext(name string, values map[string]any) {
 
 // AddBreadcrumb records b on the scope. The scope keeps the last
 // MaxBreadcrumbs breadcrumbs.
+//
+// A breadcrumb of the category "log" is a line of the application's log
+// output, as the slog handler and the logrus and zap integrations record
+// them. Without SendDefaultPII, e-mail and IP addresses in its message and
+// in the strings of its data are sent as "[Filtered]".
 func (s *Scope) AddBreadcrumb(b Breadcrumb) {
 	if s == nil || MaxBreadcrumbs <= 0 {
 		return
@@ -128,12 +135,16 @@ func (s *Scope) AddBreadcrumb(b Breadcrumb) {
 		Timestamp: formatTimestamp(at),
 		Type:      truncate(b.Type, maxFieldLength),
 		Category:  truncate(b.Category, maxFieldLength),
-		Message:   truncate(b.Message, maxValueLength),
+		Message:   scrubbed(b.Message, maxValueLength),
 		Data:      safeExtra(b.Data),
 		at:        at,
 	}
 	if b.Level != "" {
 		crumb.Level = normalizeLevel(b.Level, LevelInfo)
+	}
+	if b.Category == logCategory && !SendDefaultPII {
+		crumb.Message = maskPersonalText(crumb.Message)
+		maskPersonalData(crumb.Data)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,8 +197,57 @@ func (s *Scope) SetHTTPRequest(r *http.Request) {
 	}
 	req := RequestFromHTTP(r)
 	s.mu.Lock()
-	s.request, s.httpRequest = &req, &httpRequestRef{r: r, method: r.Method, owner: goroutineID()}
+	s.request, s.httpRequest = &req, &httpRequestRef{r: r, method: r.Method}
 	s.mu.Unlock()
+}
+
+// routeFrom makes r the request the transaction is read from, when the
+// scope has a request already: a handler nested in the one that called
+// SetHTTPRequest got its own copy of the request, and the router records
+// the route on that copy. It reports whether the scope had a request.
+func (s *Scope) routeFrom(r *http.Request) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.httpRequest == nil {
+		return false
+	}
+	s.httpRequest = &httpRequestRef{r: r, method: r.Method}
+	return true
+}
+
+// claimRoute makes b the binding that reads the route of the scope's
+// request, unless another one is. It returns the request b reads.
+func (s *Scope) claimRoute(b *binding) *httpRequestRef {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.httpRequest != nil && s.httpRequest.owner.CompareAndSwap(nil, b) {
+		return s.httpRequest
+	}
+	return nil
+}
+
+// panicSent reports whether value was sent with this scope already: by a
+// RunWithScope on another goroutine, from which something in between, such
+// as http.TimeoutHandler, carried the panic over to this one.
+func (s *Scope) panicSent(value any) bool {
+	key, ok := identity(value)
+	if s == nil || !ok {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sentPanic == key
+}
+
+func (s *Scope) markPanicSent(value any) {
+	if key, ok := identity(value); s != nil && ok {
+		s.mu.Lock()
+		s.sentPanic = key
+		s.mu.Unlock()
+	}
 }
 
 // scopeSnapshot is what a set of scopes adds to one event.
@@ -201,7 +261,8 @@ type scopeSnapshot struct {
 }
 
 // mergeInto adds the scope to snap, overriding what earlier scopes set.
-func (s *Scope) mergeInto(snap *scopeSnapshot) {
+// current is the binding of the calling goroutine, or nil.
+func (s *Scope) mergeInto(snap *scopeSnapshot, current *binding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.user.isZero() {
@@ -226,15 +287,20 @@ func (s *Scope) mergeInto(snap *scopeSnapshot) {
 	if s.transaction != "" {
 		snap.transaction = s.transaction
 	} else if s.httpRequest != nil {
-		if name := s.httpRequest.transaction(); name != "" {
+		if current != nil && current.serving && current.scope == s && s.httpRequest.owner.CompareAndSwap(nil, current) {
+			// SetHTTPRequest was called inside RunWithScope.
+			current.route = s.httpRequest
+		}
+		if name := s.httpRequest.transaction(current); name != "" {
 			snap.transaction = name
 		}
 	}
 }
 
 // snapshot merges the scopes in order, keeping the newest MaxBreadcrumbs
-// breadcrumbs of all of them.
-func snapshot(scopes []*Scope) scopeSnapshot {
+// breadcrumbs of all of them. current is the binding of the calling
+// goroutine, or nil.
+func snapshot(scopes []*Scope, current *binding) scopeSnapshot {
 	var snap scopeSnapshot
 	seen := map[*Scope]bool{}
 	for _, s := range scopes {
@@ -242,7 +308,7 @@ func snapshot(scopes []*Scope) scopeSnapshot {
 			continue
 		}
 		seen[s] = true
-		s.mergeInto(&snap)
+		s.mergeInto(&snap, current)
 	}
 	sort.SliceStable(snap.breadcrumbs, func(i, j int) bool {
 		return snap.breadcrumbs[i].at.Before(snap.breadcrumbs[j].at)
@@ -255,73 +321,14 @@ func snapshot(scopes []*Scope) scopeSnapshot {
 
 var globalScope = NewScope()
 
-// Scopes bound to goroutines, looked up by goroutine id only while at least
-// one is bound.
-var (
-	scopesMu    sync.Mutex
-	scopesByGID = map[uint64][]*Scope{}
-	boundScopes atomic.Int64
-	scopeKey    = &struct{ name string }{"cronitor.scope"}
-)
-
-// bindScope makes s the scope of the calling goroutine until the returned
-// function is called.
-func bindScope(s *Scope) (unbind func()) {
-	gid := goroutineID()
-	if gid == 0 || s == nil {
-		return func() {}
-	}
-	scopesMu.Lock()
-	scopesByGID[gid] = append(scopesByGID[gid], s)
-	scopesMu.Unlock()
-	boundScopes.Add(1)
-	return func() {
-		scopesMu.Lock()
-		list := scopesByGID[gid]
-		for i := len(list) - 1; i >= 0; i-- {
-			if list[i] == s {
-				list = append(list[:i:i], list[i+1:]...)
-				break
-			}
-		}
-		if len(list) == 0 {
-			delete(scopesByGID, gid)
-		} else {
-			scopesByGID[gid] = list
-		}
-		scopesMu.Unlock()
-		boundScopes.Add(-1)
-	}
-}
-
-// boundScope is the innermost scope bound to the calling goroutine or, when
-// none is, to the goroutine that started it, or nil.
-func boundScope() *Scope {
-	if boundScopes.Load() == 0 {
-		return nil
-	}
-	if s := scopeBoundTo(goroutineID()); s != nil {
-		return s
-	}
-	if creator := creatorGoroutineID(); creator != 0 {
-		return scopeBoundTo(creator)
-	}
-	return nil
-}
-
-func scopeBoundTo(gid uint64) *Scope {
-	scopesMu.Lock()
-	defer scopesMu.Unlock()
-	if list := scopesByGID[gid]; len(list) > 0 {
-		return list[len(list)-1]
-	}
-	return nil
-}
+var scopeKey = &struct{ name string }{"cronitor.scope"}
 
 // CurrentScope is the scope that package-level SetUser, SetTag, SetContext
-// and AddBreadcrumb change: the scope of the request being served on this
-// goroutine (see Middleware), or on the goroutine that started this one,
-// such as a handler run by http.TimeoutHandler; or else the global scope.
+// and AddBreadcrumb change: the scope of the request the calling goroutine
+// is serving (see Middleware), or else the global scope. A goroutine that a
+// handler starts with a go statement is not serving the request, so it gets
+// the global scope: start it with Go, or use ScopeFromContext with the
+// request's context, to stay in the scope of the request.
 func CurrentScope() *Scope {
 	if s := boundScope(); s != nil {
 		return s

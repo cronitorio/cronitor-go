@@ -284,3 +284,39 @@ func TestJobErrorWhoseTextPanicsIsReturnedUnchanged(t *testing.T) {
 		t.Errorf("unexpected fail message %q", got)
 	}
 }
+
+// The message of a ping, which the job helpers build from a panic, an
+// error or a return value, goes through the scrubber that event text goes
+// through: credentials are replaced with [Filtered], the rest stays.
+func TestPingMessagesAreScrubbed(t *testing.T) {
+	srv := newTestServer(t, nil)
+	APIKey = fakeAPIKey
+
+	Job("scrub-return", func() (any, error) { //nolint:errcheck
+		return "synced with token=tok-secret-1 for ada@example.test", nil
+	})
+	Job("scrub-error", func() (any, error) { //nolint:errcheck
+		return nil, errors.New("dial postgres://app:pw-secret-2@db/shop: refused")
+	})
+	func() {
+		defer func() { _ = recover() }()
+		Job("scrub-panic", func() (any, error) { panic("Authorization: Bearer b-secret-3") }) //nolint:errcheck
+	}()
+	NewMonitor("scrub-own").Ping(PingOptions{State: StateOK, Message: "password=pw-secret-4 rotated"}) //nolint:errcheck
+
+	want := map[string]string{
+		"/p/" + fakeAPIKey + "/scrub-return": "synced with token=[Filtered] for ada@example.test",
+		"/p/" + fakeAPIKey + "/scrub-error":  "dial postgres://[Filtered]@db/shop: refused",
+		"/p/" + fakeAPIKey + "/scrub-panic":  "Authorization: Bearer [Filtered]",
+		"/p/" + fakeAPIKey + "/scrub-own":    "password=[Filtered] rotated",
+	}
+	for _, ping := range pingsFor(srv.Requests()) {
+		message := ping.Query.Get("message")
+		if strings.Contains(message, "-secret-") {
+			t.Errorf("%s: a credential was sent: %q", ping.Path, message)
+		}
+		if ping.Query.Get("state") != "run" && message != want[ping.Path] {
+			t.Errorf("%s: message %q, want %q", ping.Path, message, want[ping.Path])
+		}
+	}
+}
