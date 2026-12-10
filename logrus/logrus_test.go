@@ -3,7 +3,9 @@ package cronitorlogrus_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -88,5 +90,38 @@ func TestHookNeverPanicsOnErrorFields(t *testing.T) {
 	exc := got[1]["exception"].(map[string]any)["values"].([]any)[0].(map[string]any)
 	if exc["value"] != "<unprintable cronitorlogrus_test.panickyError>" {
 		t.Errorf("exception %v", exc)
+	}
+}
+
+// Fields whose names are those of credentials are filtered in the
+// breadcrumb and in the extra data of the event, also inside a map.
+func TestCredentialFieldsAreFiltered(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	events := logrus.ErrorLevel
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	log.AddHook(cronitorlogrus.NewHook(cronitorlogrus.Options{EventLevel: &events}))
+	ctx := cronitor.ContextWithScope(context.Background(), cronitor.NewScope())
+
+	fields := logrus.Fields{
+		"password": "pw-secret-1", "note": "kept-1",
+		"user": map[string]any{"token": "tok-secret-2", "plan": "kept-2"},
+	}
+	log.WithContext(ctx).WithFields(fields).Info("signed in")
+	log.WithContext(ctx).WithFields(fields).Error("charge failed")
+
+	got := sink.Events(t)
+	if len(got) != 1 {
+		t.Fatalf("got %d events", len(got))
+	}
+	crumb := got[0]["breadcrumbs"].(map[string]any)["values"].([]any)[0].(map[string]any)["data"].(map[string]any)
+	for where, data := range map[string]map[string]any{"breadcrumb data": crumb, "extra": got[0]["extra"].(map[string]any)} {
+		user, _ := data["user"].(map[string]any)
+		if data["password"] != "[Filtered]" || user["token"] != "[Filtered]" || data["note"] != "kept-1" || user["plan"] != "kept-2" {
+			t.Errorf("%s: %v", where, data)
+		}
+	}
+	if sent := fmt.Sprint(got[0]); strings.Contains(sent, "-secret-") {
+		t.Errorf("a credential was sent: %s", sent)
 	}
 }

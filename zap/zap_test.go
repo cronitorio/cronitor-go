@@ -2,6 +2,8 @@ package cronitorzap_test
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -90,5 +92,49 @@ func TestCoreWriteRecoversFromAPanickingField(t *testing.T) {
 	field := zap.Object("order", zapcore.ObjectMarshalerFunc(func(zapcore.ObjectEncoder) error { panic("no fields for you") }))
 	if err := core.Write(zapcore.Entry{Level: zapcore.InfoLevel, Message: "charging"}, []zapcore.Field{field}); err != nil {
 		t.Errorf("Write returned %v", err)
+	}
+}
+
+type login struct{ token, plan string }
+
+func (l login) MarshalLogObject(enc zapcore.ObjectEncoder) error {
+	enc.AddString("token", l.token)
+	enc.AddString("plan", l.plan)
+	return nil
+}
+
+// Fields whose names are those of credentials are filtered in the
+// breadcrumb and in the extra data of the event, also inside an object, a
+// namespace and a field added with With.
+func TestCredentialFieldsAreFiltered(t *testing.T) {
+	sink := cronitortest.NewServer(t)
+	events := zapcore.ErrorLevel
+	log := zap.New(cronitorzap.NewCore(cronitorzap.Options{EventLevel: &events})).With(zap.String("api_key", "k-secret-0"))
+
+	fields := []zap.Field{
+		zap.String("password", "pw-secret-1"), zap.String("note", "kept-1"),
+		zap.Object("user", login{token: "tok-secret-2", plan: "kept-2"}),
+		zap.Namespace("request"), zap.String("session_id", "s-secret-3"), zap.String("path", "kept-3"),
+	}
+	cronitor.RunWithScope(cronitor.NewScope(), func() {
+		log.Info("signed in", fields...)
+		log.Error("charge failed", fields...)
+	})
+
+	got := sink.Events(t)
+	if len(got) != 1 {
+		t.Fatalf("got %d events", len(got))
+	}
+	crumb := got[0]["breadcrumbs"].(map[string]any)["values"].([]any)[0].(map[string]any)["data"].(map[string]any)
+	for where, data := range map[string]map[string]any{"breadcrumb data": crumb, "extra": got[0]["extra"].(map[string]any)} {
+		user, _ := data["user"].(map[string]any)
+		request, _ := data["request"].(map[string]any)
+		if data["api_key"] != "[Filtered]" || data["password"] != "[Filtered]" || user["token"] != "[Filtered]" || request["session_id"] != "[Filtered]" ||
+			data["note"] != "kept-1" || user["plan"] != "kept-2" || request["path"] != "kept-3" {
+			t.Errorf("%s: %v", where, data)
+		}
+	}
+	if sent := fmt.Sprint(got[0]); strings.Contains(sent, "-secret-") {
+		t.Errorf("a credential was sent: %s", sent)
 	}
 }

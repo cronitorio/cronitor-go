@@ -106,7 +106,8 @@ func WithTags(tags map[string]string) CaptureOption {
 
 // WithExtra attaches arbitrary data to the event. Values are copied when the
 // event is captured: strings are cut to 4000 characters and nesting to 10
-// levels.
+// levels. A value whose key looks like a credential ("password", "token",
+// "api_key"), at any depth, is sent as "[Filtered]".
 func WithExtra(extra map[string]any) CaptureOption {
 	return func(c *captureConfig) { c.extra = extra }
 }
@@ -480,7 +481,8 @@ func callText(method func() string) (text string, ok bool) {
 
 // safeExtra copies extra into plain JSON values: maps, slices, strings,
 // numbers, booleans and nil. The copy cannot fail to encode, whatever extra
-// holds, and holds at most about maxEventBytes of data.
+// holds, and holds at most about maxEventBytes of data. A value whose key,
+// at any depth, is the name of a credential is replaced with "[Filtered]".
 func safeExtra(extra map[string]any) map[string]any {
 	out := make(map[string]any, len(extra))
 	c := &extraCopier{budget: maxEventBytes}
@@ -488,9 +490,23 @@ func safeExtra(extra map[string]any) map[string]any {
 		if c.budget <= 0 {
 			break
 		}
+		if isSensitiveKey(key) {
+			out[c.text(key)] = c.text(filtered)
+			continue
+		}
 		out[c.text(key)] = c.topLevel(value)
 	}
 	return out
+}
+
+// isSensitiveKey is isSensitiveName for the keys of extra data, contexts
+// and breadcrumb data, and the names of struct fields in them. A key can be
+// any text, so only its first maxFieldLength bytes are looked at.
+func isSensitiveKey(key string) bool {
+	if len(key) > maxFieldLength {
+		key = key[:maxFieldLength]
+	}
+	return isSensitiveName(key)
 }
 
 type extraCopier struct {
@@ -564,7 +580,12 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		}
 		out := map[string]any{}
 		for iter := v.MapRange(); c.budget > 0 && iter.Next(); {
-			out[c.text(keyText(iter.Key()))] = c.copy(iter.Value(), depth+1)
+			key := keyText(iter.Key())
+			if isSensitiveKey(key) {
+				out[c.text(key)] = c.text(filtered)
+				continue
+			}
+			out[c.text(key)] = c.copy(iter.Value(), depth+1)
 		}
 		return out
 	case reflect.Slice, reflect.Array:
@@ -588,7 +609,12 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		}
 		out := map[string]any{}
 		for i := 0; i < v.NumField() && c.budget > 0; i++ {
-			if field := v.Type().Field(i); field.IsExported() {
+			field := v.Type().Field(i)
+			switch {
+			case !field.IsExported():
+			case isSensitiveKey(field.Name):
+				out[field.Name] = c.text(filtered)
+			default:
 				out[field.Name] = c.copy(v.Field(i), depth+1)
 			}
 		}
