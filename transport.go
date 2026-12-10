@@ -27,6 +27,9 @@ type retryTransport struct {
 	base       http.RoundTripper
 	maxRetries int
 	backoff    time.Duration
+	// failFast returns a transport error without a retry, for a request
+	// that has other hosts to go to; see sendToHosts.
+	failFast bool
 }
 
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -48,7 +51,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		resp, err = t.base.RoundTrip(req)
-		if !shouldRetry(resp, err) || attempt >= t.maxRetries {
+		if !shouldRetry(resp, err) || attempt >= t.maxRetries || (err != nil && t.failFast) {
 			return resp, err
 		}
 		if resp != nil {
@@ -91,10 +94,13 @@ func newClient(timeout time.Duration, maxRetries int, backoff time.Duration) *ht
 	}
 }
 
-// pingClient returns the client used for telemetry pings, honouring the
-// package IngestTimeout setting.
-func pingClient() *http.Client {
-	return newClient(ingestTimeout(), defaultMaxRetries, retryBackoff)
+// ingestClient builds the client for one host of a ping or an error event;
+// see sendToHosts. A transport error is retried only with retryErrors; a 5xx
+// response is retried either way.
+func ingestClient(timeout time.Duration, maxRetries int, retryErrors bool) *http.Client {
+	client := newClient(timeout, maxRetries, retryBackoff)
+	client.Transport.(*retryTransport).failFast = !retryErrors
+	return client
 }
 
 // apiClient returns the client used for Monitor API calls, honouring the
