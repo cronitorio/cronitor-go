@@ -315,8 +315,12 @@ func (c sourceCache) context(file string, lineno int) (pre []string, line string
 	return clip(max(0, index-contextLines), index), truncate(lines[index], maxLineLength), clip(index+1, min(len(lines), index+1+contextLines))
 }
 
+// readSourceLines reads a Go source file for the lines around a frame: a
+// regular file with an absolute path that ends in ".go", of at most
+// maxSourceBytes. The path can come from text (see WithStackTrace), so no
+// other file is read: not a key, not an environment file.
 func readSourceLines(file string) []string {
-	if !filepath.IsAbs(file) {
+	if !filepath.IsAbs(file) || !strings.HasSuffix(file, ".go") {
 		return nil
 	}
 	info, err := os.Stat(file)

@@ -159,3 +159,37 @@ func TestClosuresInlinedIntoTheApplicationAreOwnFrames(t *testing.T) {
 		t.Errorf("panic site is frame %d, want the application's", site)
 	}
 }
+
+// The stack given with WithStackTrace is text, and the files it names are
+// read for the source lines around each frame. Only Go source files are:
+// text that names another file does not put that file in an event.
+func TestStackTraceTextNamesOnlyGoFilesToRead(t *testing.T) {
+	srv := captureServer(t)
+	dir := t.TempDir()
+	content := "line one\nSECRET_KEY=file-secret-1\nline three\n"
+	for _, name := range []string{"handler.go", "secret.env", "id_rsa.pem", "notes.go.txt", "noextension"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dir.go"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trace := "goroutine 7 [running]:\n"
+	for _, name := range []string{"handler.go", "secret.env", "id_rsa.pem", "notes.go.txt", "noextension", "dir.go"} {
+		trace += "main.serve(...)\n\t" + filepath.Join(dir, name) + ":2 +0x1d\n"
+	}
+	CapturePanic("boom", WithStackTrace([]byte(trace)))
+
+	frames := valueFrames(sentExceptions(t, onlyEvent(t, srv))[0])
+	if len(frames) != 6 {
+		t.Fatalf("got %d frames", len(frames))
+	}
+	for _, raw := range frames {
+		fr := raw.(map[string]any)
+		name := filepath.Base(fr["abs_path"].(string))
+		if hasSource := fr["context_line"] != nil || fr["pre_context"] != nil || fr["post_context"] != nil; hasSource != (name == "handler.go") {
+			t.Errorf("%s: source lines sent: %v (%v)", name, hasSource, fr["context_line"])
+		}
+	}
+}

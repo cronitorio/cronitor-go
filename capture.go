@@ -133,7 +133,9 @@ func WithContext(ctx context.Context) CaptureOption {
 // WithStackTrace gives a panic event the stack in trace, a goroutine stack
 // trace as runtime/debug.Stack formats it, for a panic a framework recovered
 // and reports after its deferred function returned. A panic captured while
-// it is still unwinding keeps the stack it is captured with.
+// it is still unwinding keeps the stack it is captured with. The source
+// lines around each frame are read from the files the trace names, when
+// they are Go source files (".go") on this machine.
 func WithStackTrace(trace []byte) CaptureOption {
 	return func(c *captureConfig) { c.panicStack = trace }
 }
