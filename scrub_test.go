@@ -190,3 +190,40 @@ func sentExceptionsOrNone(ev map[string]any) (out []map[string]any) {
 	}
 	return out
 }
+
+type secretStringer struct{}
+
+func (secretStringer) String() string { return "dsn postgres://app:pw-secret-4@db/shop" }
+
+// The text of an error in a log field is the text of an error: it is
+// scrubbed in the data of a breadcrumb and in extra data as it is in the
+// exception itself, and so is every other string value.
+func TestCredentialsInStringValuesOfDataAreNotSent(t *testing.T) {
+	srv := captureServer(t)
+	data := func() map[string]any {
+		return map[string]any{
+			"err":    errors.New("charge: token=tok-secret-1 rejected"),
+			"note":   "sent Bearer b-secret-2",
+			"nested": map[string]any{"lines": []string{"password: pw-secret-3", "kept ada@example.test"}},
+			"dsn":    secretStringer{},
+			"raw":    []byte("api_key=k-secret-5"),
+		}
+	}
+	scope := NewScope()
+	scope.AddBreadcrumb(Breadcrumb{Message: "charging", Data: data()})
+	scope.SetContext("charge", data())
+	CaptureMessage("m", withScope(scope), WithExtra(data()))
+
+	ev := onlyEvent(t, srv)
+	crumb := ev["breadcrumbs"].(map[string]any)["values"].([]any)[0].(map[string]any)["data"].(map[string]any)
+	for where, got := range map[string]map[string]any{
+		"extra": ev["extra"].(map[string]any), "breadcrumb data": crumb, "context": ev["contexts"].(map[string]any)["charge"].(map[string]any),
+	} {
+		lines, _ := got["nested"].(map[string]any)["lines"].([]any)
+		if got["err"] != "charge: token="+filtered+" rejected" || got["note"] != "sent Bearer "+filtered || len(lines) != 2 ||
+			lines[0] != "password: "+filtered || lines[1] != "kept ada@example.test" ||
+			got["dsn"] != "dsn postgres://"+filtered+"@db/shop" || got["raw"] != "api_key="+filtered {
+			t.Errorf("%s: %v", where, got)
+		}
+	}
+}

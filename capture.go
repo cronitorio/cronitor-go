@@ -520,6 +520,12 @@ func (c *extraCopier) text(s string) string {
 	return s
 }
 
+// value is text for a string that is a value, not a key: credentials in it
+// are scrubbed as they are in the text of an error.
+func (c *extraCopier) value(s string) string {
+	return c.text(scrubbed(s, maxValueLength))
+}
+
 func (c *extraCopier) topLevel(value any) (out any) {
 	defer func() {
 		if recover() != nil {
@@ -537,11 +543,11 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 		switch x := v.Interface().(type) {
 		case error:
 			if text, ok := callText(x.Error); ok {
-				return c.text(text)
+				return c.value(text)
 			}
 		case fmt.Stringer:
 			if text, ok := callText(x.String); ok {
-				return c.text(text)
+				return c.value(text)
 			}
 		}
 	}
@@ -562,7 +568,7 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 	case reflect.Complex64, reflect.Complex128:
 		return fmt.Sprint(v.Complex())
 	case reflect.String:
-		return c.text(v.String())
+		return c.value(v.String())
 	case reflect.Interface, reflect.Pointer:
 		if v.IsNil() {
 			return nil
@@ -593,7 +599,7 @@ func (c *extraCopier) copy(v reflect.Value, depth int) any {
 			return nil
 		}
 		if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
-			return c.text(strings.ToValidUTF8(string(v.Bytes()), "�"))
+			return c.value(strings.ToValidUTF8(string(v.Bytes()), "�"))
 		}
 		if depth >= maxExtraDepth {
 			return placeholder(v)
