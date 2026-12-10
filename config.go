@@ -45,8 +45,9 @@ var (
 	// the next: https://ingest.monitor.io, https://cronitor.link and, for
 	// pings only, https://cronitor.io; for EU accounts
 	// https://eu.ingest.monitor.io, then https://eu.cronitor.link. When a
-	// later host answers, requests start at it for 5 minutes. Any other
-	// IngestURL, such as a proxy, is the only host a request is sent to.
+	// later host answers, requests go to it first for 5 minutes, and to the
+	// others when it does not answer. Any other IngestURL, such as a proxy,
+	// is the only host a request is sent to.
 	IngestURL = DefaultIngestURL
 	// IngestTimeout applies to every telemetry ping and every error event
 	// (CRONITOR_INGEST_TIMEOUT, in seconds). Defaults to 5 seconds; a value
@@ -152,9 +153,11 @@ func ingestTimeout() time.Duration {
 	return IngestTimeout
 }
 
-// ingestBaseURL is IngestURL with a scheme and without a trailing slash.
-func ingestBaseURL() string {
-	raw := strings.TrimSpace(IngestURL)
+// ingestBaseURL is an IngestURL with a scheme and without a trailing slash,
+// or DefaultIngestURL for an empty one. Its result decides the hosts of
+// pings and of error events; see hostsFor.
+func ingestBaseURL(ingestURL string) string {
+	raw := strings.TrimSpace(ingestURL)
 	if raw == "" {
 		raw = DefaultIngestURL
 	}

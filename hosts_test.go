@@ -59,7 +59,9 @@ func basesOf(urls []string) []string {
 }
 
 func TestPingFallsBackAndRemembersTheHostThatAnswered(t *testing.T) {
-	requested := fakeNetwork(t, map[string]int{"https://cronitor.io": 200})
+	const first, second, third = "https://ingest.monitor.io", "https://cronitor.link", "https://cronitor.io"
+	status := map[string]int{third: 200}
+	requested := fakeNetwork(t, status)
 	APIKey = fakeAPIKey
 	m := NewMonitor(fakeKey)
 
@@ -70,31 +72,42 @@ func TestPingFallsBackAndRemembersTheHostThatAnswered(t *testing.T) {
 	if len(urls) != 3 {
 		t.Fatalf("expected one request to each host, got %v", urls)
 	}
-	path, query, _ := strings.Cut(strings.TrimPrefix(urls[0], "https://ingest.monitor.io"), "?")
+	path, query, _ := strings.Cut(strings.TrimPrefix(urls[0], first), "?")
 	if path != "/p/"+fakeAPIKey+"/"+fakeKey || !strings.Contains(query, "state=run") {
 		t.Fatalf("unexpected first request %s", urls[0])
 	}
-	want := []string{urls[0], "https://cronitor.link" + path + "?" + query, "https://cronitor.io" + path + "?" + query}
+	want := []string{urls[0], second + path + "?" + query, third + path + "?" + query}
 	if !reflect.DeepEqual(urls, want) {
 		t.Fatalf("want the same request to each host in order\n got: %v\nwant: %v", urls, want)
 	}
 
-	if err := m.Ping(PingOptions{}); err != nil {
-		t.Fatalf("ping failed: %v", err)
+	// expect sends a ping while up is the only host that answers, and
+	// checks the hosts it went to.
+	expect := func(up string, want ...string) {
+		t.Helper()
+		for host := range status {
+			delete(status, host)
+		}
+		status[up] = 200
+		sent := len(requested())
+		if err := m.Ping(PingOptions{}); err != nil {
+			t.Fatalf("ping failed: %v", err)
+		}
+		if got := basesOf(requested()[sent:]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("with only %s answering: want requests to %v, got %v", up, want, got)
+		}
 	}
-	if urls = requested(); len(urls) != 4 || !strings.HasPrefix(urls[3], "https://cronitor.io/") {
-		t.Fatalf("the next ping should start at the host that answered, got %v", urls[3:])
-	}
+	// The host that answered is tried first, then the others in list order.
+	expect(third, third)
+	expect(second, third, first, second)
+	// An answer from the first host ends the fallback.
+	expect(first, second, first)
+	expect(second, first, second)
 
 	fallback.mu.Lock()
 	fallback.at = fallback.at.Add(-fallbackTTL)
 	fallback.mu.Unlock()
-	if err := m.Ping(PingOptions{}); err != nil {
-		t.Fatalf("ping failed: %v", err)
-	}
-	if urls = requested(); !strings.HasPrefix(urls[4], "https://ingest.monitor.io/") {
-		t.Fatalf("after %v a ping should start at the first host again, got %v", fallbackTTL, urls[4:])
-	}
+	expect(first, first)
 }
 
 func TestPingDoesNotFallBackFromAnHTTPError(t *testing.T) {
@@ -134,6 +147,7 @@ func TestIngestURLDecidesTheHosts(t *testing.T) {
 
 func TestErrorEventFallsBackButNotToCronitorIO(t *testing.T) {
 	requested := fakeNetwork(t, nil)
+	logs := captureLog(t)
 	IngestKey = fakeIngestKey
 
 	CaptureMessage("no host answers")
@@ -144,5 +158,8 @@ func TestErrorEventFallsBackButNotToCronitorIO(t *testing.T) {
 	want := []string{"https://ingest.monitor.io/e", "https://cronitor.link/e", "https://cronitor.link/e"}
 	if got := requested(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("want requests to %v, got %v", want, got)
+	}
+	if !strings.Contains(logs.String(), "could not send an error event to cronitor.link:") {
+		t.Errorf("the log should name the last host tried, got %q", logs.String())
 	}
 }

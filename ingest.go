@@ -101,11 +101,13 @@ type frame struct {
 }
 
 // ingestCredentials is what one envelope needs: the ingest key, the URL it is
-// posted to and the DSN written in its header.
+// posted to, the DSN written in its header and the ingest URL both are built
+// from, as ingestBaseURL gives it.
 type ingestCredentials struct {
-	key string
-	url string
-	dsn string
+	key  string
+	url  string
+	dsn  string
+	base string
 }
 
 // ingestCredentialsFor builds the credentials from an ingest key and an ingest
@@ -116,14 +118,8 @@ func ingestCredentialsFor(key, ingestURL string) (creds ingestCredentials, ok bo
 	if key == "" || strings.ContainsAny(key, "/@") || strings.IndexFunc(key, isSpaceOrControl) >= 0 {
 		return creds, false
 	}
-	raw := strings.TrimSpace(ingestURL)
-	if raw == "" {
-		raw = DefaultIngestURL
-	}
-	if !strings.Contains(raw, "://") {
-		raw = "https://" + raw
-	}
-	parsed, err := url.Parse(raw)
+	base := ingestBaseURL(ingestURL)
+	parsed, err := url.Parse(base)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return creds, false
 	}
@@ -139,9 +135,10 @@ func ingestCredentialsFor(key, ingestURL string) (creds ingestCredentials, ok bo
 		prefix = "/" + prefix
 	}
 	return ingestCredentials{
-		key: key,
-		url: fmt.Sprintf("%s://%s%s/e", parsed.Scheme, host, prefix),
-		dsn: fmt.Sprintf("%s://%s@%s%s/1", parsed.Scheme, key, host, prefix),
+		key:  key,
+		url:  fmt.Sprintf("%s://%s%s/e", parsed.Scheme, host, prefix),
+		dsn:  fmt.Sprintf("%s://%s@%s%s/1", parsed.Scheme, key, host, prefix),
+		base: base,
 	}, true
 }
 
@@ -540,7 +537,7 @@ func (t *ingestTransport) deliver(item queuedEvent) {
 	status, header, err := postEnvelope(item, now)
 	switch {
 	case err != nil:
-		t.reportSendFailure(item, fmt.Sprintf("could not send an error event to %s: %s.", hostOf(item.creds.url), describeSendError(err)))
+		t.reportSendFailure(item, fmt.Sprintf("could not send an error event to %s: %s.", hostOf(err), describeSendError(err)))
 	case status == http.StatusTooManyRequests:
 		delay := retryAfter(header)
 		t.mu.Lock()
@@ -581,7 +578,7 @@ func postEnvelope(item queuedEvent, sentAt time.Time) (int, http.Header, error) 
 		return 0, nil, err
 	}
 
-	hosts := errorHosts(strings.TrimSuffix(item.creds.url, "/e"))
+	hosts := errorHosts(item.creds.base, strings.TrimSuffix(item.creds.url, "/e"))
 	resp, err := sendToHosts(hosts, func(base string, last bool) (*http.Response, error) {
 		req, err := http.NewRequest(http.MethodPost, base+"/e", bytes.NewReader(body.Bytes()))
 		if err != nil {
@@ -616,9 +613,14 @@ func describeSendError(err error) string {
 	return err.Error()
 }
 
-func hostOf(rawURL string) string {
-	if parsed, err := url.Parse(rawURL); err == nil {
-		return parsed.Host
+// hostOf is the host of the request that failed with err: of the hosts an
+// event was posted to, the last one.
+func hostOf(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil && parsed.Host != "" {
+			return parsed.Host
+		}
 	}
 	return "the ingest host"
 }

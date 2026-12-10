@@ -611,7 +611,7 @@ cronitor.Release = "2.4.1"
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff.
 
-A ping or an error event that gets no HTTP response from Cronitor's first ingest host (it cannot be reached, or does not answer within `cronitor.IngestTimeout`) is sent at once to the next one: `https://ingest.monitor.io`, then `https://cronitor.link`, then, for pings only, `https://cronitor.io`. With an EU `cronitor.IngestURL` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. When a later host answers, requests start at that host for 5 minutes. Any HTTP response, whatever its status, ends the search, and a connection error is retried on the last host only. Any other `cronitor.IngestURL`, such as a proxy, is the only host requests are sent to.
+A ping or an error event that gets no HTTP response from Cronitor's first ingest host (it cannot be reached, or does not answer within `cronitor.IngestTimeout`) is sent at once to the next one: `https://ingest.monitor.io`, then `https://cronitor.link`, then, for pings only, `https://cronitor.io`. With an EU `cronitor.IngestURL` the order is `https://eu.ingest.monitor.io`, then `https://eu.cronitor.link`, and nothing is sent to a US host. When a later host answers, requests go to that host first for 5 minutes, and to the others when it does not answer. Any HTTP response, whatever its status, ends the search, and a connection error is retried on the last host only. Any other `cronitor.IngestURL`, such as a proxy, is the only host requests are sent to.
 
 ## Upgrading to 2.0
 

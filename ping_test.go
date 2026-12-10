@@ -222,7 +222,7 @@ func TestPingsFollowIngestURL(t *testing.T) {
 		" http://localhost:8080/relay/ ": "http://localhost:8080/relay/p/" + fakeAPIKey + "/" + fakeKey,
 	} {
 		IngestURL = ingestURL
-		if got := m.pingURL(ingestBaseURL(), fakeAPIKey); got != want {
+		if got := m.pingURL(ingestBaseURL(IngestURL), fakeAPIKey); got != want {
 			t.Errorf("IngestURL=%q: want ping url %s, got %s", ingestURL, want, got)
 		}
 	}
