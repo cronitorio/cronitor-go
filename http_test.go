@@ -210,3 +210,54 @@ func TestRefererIsFilteredLikeTheRequestURL(t *testing.T) {
 		}
 	}
 }
+
+func requestWithQuery(t *testing.T, target string) map[string]any {
+	t.Helper()
+	srv := captureServer(t)
+	scope := NewScope()
+	scope.SetHTTPRequest(httptest.NewRequest(http.MethodGet, target, nil))
+	CaptureMessage("m", withScope(scope))
+	sent, _ := onlyEvent(t, srv)["request"].(map[string]any)
+	return sent
+}
+
+// One-time codes and identity numbers are credentials wherever they are
+// named. "code" is one only in a query string: the authorization code of an
+// OAuth redirect.
+func TestOneTimeCodesAreFilteredByName(t *testing.T) {
+	sent := requestWithQuery(t, "/cb?code=c-1&otp=o-1&pin=1234&ssn=078-05-1120&user_otp=o-2&PIN-Code=p-2&Code=c-2"+
+		"&zipcode=94110&shipping=fast&status_code=200&spinner=1&email=ada%40example.test&q=term")
+	want := "code=" + filtered + "&otp=" + filtered + "&pin=" + filtered + "&ssn=" + filtered + "&user_otp=" + filtered +
+		"&PIN-Code=" + filtered + "&Code=" + filtered +
+		"&zipcode=94110&shipping=fast&status_code=200&spinner=1&email=ada%40example.test&q=term"
+	if sent["query_string"] != want {
+		t.Errorf("query string sent as\n%v, want\n%v", sent["query_string"], want)
+	}
+
+	headers := requestWithHeaders(t, map[string]string{
+		"X-Otp": "o-3", "X-Login-Pin": "4321", "Ssn": "078-05-1120",
+		"X-Shipping": "fast", "X-Status-Code": "200", "Code": "E42",
+		"Referer": "https://app.example.com/cb?code=c-3&otp=o-4&page=2",
+	})
+	for name, value := range map[string]string{
+		"X-Otp": filtered, "X-Login-Pin": filtered, "Ssn": filtered,
+		"X-Shipping": "fast", "X-Status-Code": "200", "Code": "E42",
+		"Referer": "https://app.example.com/cb?code=" + filtered + "&otp=" + filtered + "&page=2",
+	} {
+		if headers[name] != value {
+			t.Errorf("header %s sent as %v, want %v", name, headers[name], value)
+		}
+	}
+
+	SendDefaultPII = true
+	defer func() { SendDefaultPII = false }()
+	srv := captureServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Cookie", "pin=1234; otp=o-5; theme=dark; shipping=fast")
+	scope := NewScope()
+	scope.SetHTTPRequest(req)
+	CaptureMessage("m", withScope(scope))
+	if got := onlyEvent(t, srv)["request"].(map[string]any)["cookies"]; got != "pin="+filtered+"; otp="+filtered+"; theme=dark; shipping=fast" {
+		t.Errorf("cookies sent as %v", got)
+	}
+}

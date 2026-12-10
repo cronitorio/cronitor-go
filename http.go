@@ -151,11 +151,20 @@ func isClientAddressHeader(name string) bool {
 }
 
 // sensitiveName matches header, cookie and query names whose values are
-// credentials.
-var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|subscription[-_]?key|credential|jwt|bearer|sessid|^sid$|\.sid$|^sig$)`)
+// credentials. The short names of one-time codes and identity numbers
+// ("otp", "pin", "ssn") count as a whole word of the name ("user_otp",
+// "X-Login-Pin"), not inside one ("shipping").
+var sensitiveName = regexp.MustCompile(`(?i)(auth|token|secret|passw|pwd|session|cookie|csrf|xsrf|signature|api[-_]?key|access[-_]?key|private[-_]?key|subscription[-_]?key|credential|jwt|bearer|sessid|^sid$|\.sid$|^sig$|(^|[^a-z0-9])(otp|pin|ssn)($|[^a-z0-9]))`)
 
 func isSensitiveName(name string) bool {
 	return strings.EqualFold(name, "key") || sensitiveName.MatchString(name)
+}
+
+// isSensitiveQueryName is isSensitiveName for the parameters of a query
+// string. There "code" is a credential too: the authorization code of an
+// OAuth redirect. Elsewhere it names a status or an error code.
+func isSensitiveQueryName(name string) bool {
+	return strings.EqualFold(name, "code") || isSensitiveName(name)
 }
 
 // requestPayload is the request as sent: credentials filtered, and cookies
@@ -262,7 +271,7 @@ func filterQuery(raw string) string {
 		if err != nil {
 			decoded = name
 		}
-		if hasValue && isSensitiveName(decoded) {
+		if hasValue && isSensitiveQueryName(decoded) {
 			parts[i] = name + "=" + filtered
 		}
 	}
