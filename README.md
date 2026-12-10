@@ -594,11 +594,11 @@ cronitor.Release = "2.4.1"
 | `cronitor.SendDefaultPII`     |                           | `false`                          |
 | `cronitor.MaxBreadcrumbs`     |                           | `100`                            |
 | `cronitor.BeforeSend`         |                           | `nil`                            |
-| `cronitor.MonitorAPIURL`      |                           | `https://cronitor.io/api/monitors` |
+| `cronitor.MonitorAPIURL`      |                           | `https://monitor.io/api/monitors` |
 | `cronitor.Logger`             |                           | `log.New(os.Stderr, "cronitor: ", log.LstdFlags)` |
 
 - `cronitor.IngestKey`: the ingest key of an Error App. Errors and messages are captured only when it is set. It is a bare key: a URL or a DSN is not accepted. Pings are sent with it when no API key is set.
-- `cronitor.IngestURL`: the one host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<key>/<monitor>`, where the key is the API key or, without one, the ingest key, and error events to `/e` under this URL. The REST API (`https://cronitor.io/api`) is not affected.
+- `cronitor.IngestURL`: the one host that telemetry pings and error events are sent to. EU accounts set it to `https://eu.ingest.monitor.io` (`https://eu.cronitor.link` still works and is treated the same). A value without a scheme gets `https://`, and a path in the URL is kept. Pings go to `/p/<key>/<monitor>`, where the key is the API key or, without one, the ingest key, and error events to `/e` under this URL. The REST API (`https://monitor.io/api`) is not affected: its requests go to that one host, with no fallback.
 - `cronitor.IngestTimeout`: the time allowed for each request to the ingest host, that is every telemetry ping and every error event. A value that is not a positive number gives 5 seconds.
 - `cronitor.Timeout`: the time allowed for calls to the REST API. It does not apply to pings or error events.
 - `cronitor.Release`: sent as the release of captured events.
@@ -607,7 +607,7 @@ cronitor.Release = "2.4.1"
 - `cronitor.SendDefaultPII`: whether events carry cookies, client addresses and the values of query parameters. See [Personal data](#personal-data).
 - `cronitor.MaxBreadcrumbs`: how many breadcrumbs each scope keeps.
 - `cronitor.BeforeSend`: a function that changes or drops each event before it is sent. See [Personal data](#personal-data).
-- `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://cronitor.io/api`).
+- `cronitor.MonitorAPIURL`: the Monitor API. Error App and Error Group calls use the same URL without its last path segment (`https://monitor.io/api`).
 
 Environment variables are read when the package is initialised; call `cronitor.LoadEnv()` to re-read them. Requests that fail with a connection error or a `5xx` response are retried up to 3 times with exponential backoff. A ping or an error event that one of Cronitor's ingest hosts does not answer is the exception: it goes to the next host instead, as follows.
 

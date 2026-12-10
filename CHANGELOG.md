@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - `IngestURL` defaults to `https://ingest.monitor.io` (`DefaultIngestURL`). EU accounts set it to `https://eu.ingest.monitor.io`. `https://cronitor.link` and `https://eu.cronitor.link` still work and are treated the same as the new host of their region, so requests go to the new host first.
+- The REST API is called at `https://monitor.io/api`, not `https://cronitor.io/api`: `MonitorAPIURL` defaults to `https://monitor.io/api/monitors` (`DefaultMonitorAPIURL`). Paths and authentication are the same, and a `MonitorAPIURL` you set is used as before. REST API calls have no fallback host.
 - A ping or an error event that gets no HTTP response from one of Cronitor's ingest hosts is not sent to that host again: each host gets it once, and it fails when none answers. A `5xx` response is retried as before, and so is a connection error on any other `IngestURL`.
 - With all of Cronitor's ingest hosts unreachable, a ping or an error event can take up to `IngestTimeout` for each host before it fails.
 - Without an API key and without an ingest key, `Ping` logs "No API key or ingest key detected."

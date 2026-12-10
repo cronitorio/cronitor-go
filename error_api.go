@@ -20,7 +20,7 @@ type ErrorData = MonitorData
 const noErrorAPIKeyMessage = "No API key detected. Set cronitor.APIKey or pass WithAPIKey."
 
 // apiBaseURL is MonitorAPIURL without its last path segment
-// (https://cronitor.io/api by default).
+// (https://monitor.io/api by default).
 func apiBaseURL() string {
 	base := strings.TrimRight(MonitorAPIURL, "/")
 	if i := strings.LastIndex(base, "/"); i > strings.Index(base, "://")+2 {

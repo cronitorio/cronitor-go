@@ -83,7 +83,7 @@ const (
 	DefaultIngestTimeout     = 5 * time.Second
 	DefaultPanicFlushTimeout = 2 * time.Second
 	DefaultIngestURL         = "https://ingest.monitor.io"
-	DefaultMonitorAPIURL     = "https://cronitor.io/api/monitors"
+	DefaultMonitorAPIURL     = "https://monitor.io/api/monitors"
 )
 
 func init() {
