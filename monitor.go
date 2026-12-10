@@ -110,6 +110,10 @@ func (m *Monitor) Env() string {
 	return Environment
 }
 
+// maxPingErrorBody is how much of the response to a failed ping is read
+// for the APIError.
+const maxPingErrorBody = 64 * 1024
+
 const noAPIKeyMessage = "No API key detected. Set cronitor.APIKey or create the Monitor with WithAPIKey."
 
 // Ping sends a telemetry event for this monitor. If no api key is configured
@@ -134,10 +138,10 @@ func (m *Monitor) Ping(opts PingOptions) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxPingErrorBody))
 		return &APIError{StatusCode: resp.StatusCode, Body: string(body)}
 	}
-	io.Copy(io.Discard, resp.Body) //nolint:errcheck
+	io.Copy(io.Discard, io.LimitReader(resp.Body, maxPingErrorBody)) //nolint:errcheck
 	return nil
 }
 

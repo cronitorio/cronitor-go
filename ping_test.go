@@ -237,3 +237,29 @@ func TestPingErrorsLeaveOutTheAPIKey(t *testing.T) {
 		}
 	}
 }
+
+// A ping answered with an error keeps the start of the response body for
+// the APIError, not all of it: the body of a broken or hostile host has no
+// end.
+func TestPingReadsABoundedErrorBody(t *testing.T) {
+	chunk := []byte(strings.Repeat("x", 64*1024))
+	newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("bad monitor key "))
+		for written := 0; written < 64<<20; written += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	APIKey = fakeAPIKey
+
+	err := NewMonitor(fakeKey).Ping(PingOptions{})
+	var apiErr *APIError
+	if !asError(err, &apiErr) || apiErr.StatusCode != 400 {
+		t.Fatalf("expected APIError with status 400, got %v", err)
+	}
+	if len(apiErr.Body) != maxPingErrorBody || !strings.HasPrefix(apiErr.Body, "bad monitor key xxx") {
+		t.Errorf("the error holds %d bytes of the body, want the first %d", len(apiErr.Body), maxPingErrorBody)
+	}
+}
