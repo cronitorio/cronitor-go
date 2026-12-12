@@ -15,7 +15,8 @@ import (
 )
 
 // resetSettings restores the package-level settings to their zero/default
-// values so tests do not leak state into each other.
+// values and forgets the fallback host, so tests do not leak state into each
+// other.
 func resetSettings() {
 	APIKey = ""
 	APIVersion = ""
@@ -32,6 +33,9 @@ func resetSettings() {
 	Logger = log.New(io.Discard, "", 0)
 	BeforeSend = nil
 	resetIngest()
+	fallback.mu.Lock()
+	fallback.base, fallback.at = "", time.Time{}
+	fallback.mu.Unlock()
 }
 
 // resetIngest waits for queued events and replaces the package transport, so

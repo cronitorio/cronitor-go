@@ -57,8 +57,8 @@ func TestLoadEnvIngestDefaults(t *testing.T) {
 	if IngestKey != "" || Release != "" {
 		t.Fatalf("expected no ingest key and no release, got %q %q", IngestKey, Release)
 	}
-	if IngestURL != "https://cronitor.link" {
-		t.Fatalf("default ingest url should be https://cronitor.link, got %q", IngestURL)
+	if IngestURL != "https://ingest.monitor.io" {
+		t.Fatalf("default ingest url should be https://ingest.monitor.io, got %q", IngestURL)
 	}
 	if IngestTimeout != 5*time.Second {
 		t.Fatalf("default ingest timeout should be 5s, got %v", IngestTimeout)

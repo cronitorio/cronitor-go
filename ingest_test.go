@@ -61,7 +61,7 @@ func parseEnvelope(t *testing.T, raw []byte, compressed bool) parsedEnvelope {
 
 func TestIngestCredentials(t *testing.T) {
 	valid := []struct{ key, ingestURL, wantURL, wantDSN string }{
-		{"ing_abc123", "", "https://cronitor.link/e", "https://ing_abc123@cronitor.link/1"},
+		{"ing_abc123", "", "https://ingest.monitor.io/e", "https://ing_abc123@ingest.monitor.io/1"},
 		{" ing_abc123 ", "https://eu.cronitor.link/", "https://eu.cronitor.link/e", "https://ing_abc123@eu.cronitor.link/1"},
 		{"dev_key", "http://localhost:9100", "http://localhost:9100/e", "http://dev_key@localhost:9100/1"},
 		{"dev_key", "relay.example.com/cronitor/", "https://relay.example.com/cronitor/e", "https://dev_key@relay.example.com/cronitor/1"},
