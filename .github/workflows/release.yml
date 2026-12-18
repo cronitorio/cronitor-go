@@ -29,7 +29,7 @@ jobs:
   release:
     # The core module: a v* tag, or a run started by hand.
     if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '/')
-    runs-on: ubuntu-latest
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -95,7 +95,7 @@ jobs:
     # An integration module: a tag such as gin/v0.1.0 releases the module in
     # the directory gin. The core version it requires must be published.
     if: github.event_name == 'push' && contains(github.ref_name, '/')
-    runs-on: ubuntu-latest
+    runs-on: runs-on=${{ github.run_id }}/runner=2cpu-linux-x64
     timeout-minutes: 20
     permissions:
       contents: read
